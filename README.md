@@ -22,6 +22,36 @@ Tap a transaction card to see its account, action, amount, fee, label, date,
 and ID. Transfer details show both accounts. Amounts and fees remain hidden
 when balance privacy is enabled.
 
+## Open a database at startup
+
+Pass `--database` with the path to an existing database to skip database
+selection. Relative paths are resolved from the application's working directory;
+Flet may set that directory to its app-data directory, so an absolute path is
+recommended. If the database has a password, the unlock screen appears;
+otherwise the ledger opens immediately. An invalid or missing file stops
+startup with an error.
+
+```powershell
+python main.py --database "C:\ledgers\accounts.db"
+flet run --web main.py -- --database "C:\ledgers\accounts.db"
+```
+
+In web mode, the path refers to the server's filesystem. The Settings option
+to choose a different database remains available.
+
+## Web
+
+On the startup screen, enter an absolute path on the server and select
+**Open database** or **Create new database**. The server process must have
+access to the file and its directory. Creation requires a new file name and
+does not overwrite an existing file. These actions use the server's filesystem,
+not the browser's file picker. Exports in Settings download to the browser.
+
+Run the web app only in a trusted environment: the path field can access files
+available to the server process, and the active database selection is shared
+by sessions in the same process. The database password is an unlock screen,
+not authentication for the web server or database encryption.
+
 ## Android (local only)
 
 The Android app stores ledgers in Flet's private persistent app-data directory,

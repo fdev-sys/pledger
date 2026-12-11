@@ -1,5 +1,6 @@
 import os
 os.environ.pop("SSLKEYLOGFILE", None)
+import argparse
 import flet as ft
 import sqlite3
 import secrets
@@ -11,6 +12,7 @@ import hashlib
 import re
 from contextlib import closing, contextmanager
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 DB_PATH = Path(__file__).parent / "accounts.db"
@@ -277,6 +279,28 @@ def android_select_database(data=None):
     except (OSError, sqlite3.Error, ValueError):
         path.unlink(missing_ok=True)
         raise
+    return path
+
+
+def select_server_database(raw_path, create=False):
+    if not raw_path or not raw_path.strip():
+        raise ValueError("Enter an absolute path on the server.")
+    path = Path(raw_path.strip()).expanduser()
+    if not path.is_absolute():
+        raise ValueError("Enter an absolute path on the server.")
+    path = path.resolve()
+    if create:
+        with path.open("xb"):
+            pass
+        try:
+            initialize_database(path)
+        except (OSError, sqlite3.Error, ValueError):
+            path.unlink(missing_ok=True)
+            raise
+    else:
+        if not path.is_file():
+            raise FileNotFoundError(f"Database file not found: {path}")
+        initialize_database(path)
     return path
 
 
@@ -1110,12 +1134,16 @@ def build_palette(dark, accent):
     return result
 
 
-def main(page: ft.Page):
+def main(page: ft.Page, startup_database=None):
     global DB_PATH
-    is_android = page.platform == ft.PagePlatform.ANDROID
-    if is_android:
+    is_web = getattr(page, "web", False)
+    is_android = page.platform == ft.PagePlatform.ANDROID and not is_web
+    if startup_database is not None:
+        DB_PATH = select_server_database(str(Path(startup_database).resolve()))
+    elif is_android:
         DB_PATH = android_current_database()
-    initialize_database()
+    if startup_database is None:
+        initialize_database()
     appearance_state = {
         "dark": get_app_setting("dark_theme", "0") == "1",
         "accent": light_palette["blue"],
@@ -3193,8 +3221,8 @@ def main(page: ft.Page):
         confirm_password_input.border = create_field_border() # type: ignore
         startup_password.border = create_field_border() # type: ignore
         startup_screen.bgcolor = palette["canvas"]
-        startup_screen.content.bgcolor = palette["white"]
-        startup_screen.content.border = ft.Border.all(1, palette["line"])
+        startup_screen.content.bgcolor = palette["white"] # type: ignore
+        startup_screen.content.border = ft.Border.all(1, palette["line"]) # type: ignore
         startup_title.color = palette["ink"]
         startup_status.color = (
             palette["negative"]
@@ -3202,7 +3230,7 @@ def main(page: ft.Page):
             else palette["muted"]
         )
         header.bgcolor = palette["blue"]
-        header.content.controls[0].icon_color = palette["accent_foreground"]
+        header.content.controls[0].icon_color = palette["accent_foreground"] # type: ignore
         summary.bgcolor = palette["white"]
         entry_card.bgcolor = palette["white"]
         settings_card.bgcolor = palette["white"]
@@ -3309,6 +3337,12 @@ def main(page: ft.Page):
         visible=is_android,
         width=280,
     )
+    server_database_path = ft.TextField(
+        label="Database path on server",
+        hint_text="Enter an absolute server file path",
+        visible=is_web,
+        width=460,
+    )
 
     def update_local_database_options():
         if is_android:
@@ -3329,6 +3363,7 @@ def main(page: ft.Page):
         startup_password.visible = False
         unlock_button.visible = False
         startup_buttons.visible = True
+        server_database_path.visible = is_web
         app_stack.visible = False
         startup_screen.visible = True
         page.update()
@@ -3361,6 +3396,18 @@ def main(page: ft.Page):
     unlock_button.on_click = unlock_app
 
     async def open_database_clicked(e):
+        global DB_PATH
+        if is_web:
+            try:
+                DB_PATH = select_server_database(server_database_path.value)
+            except (OSError, sqlite3.Error, ValueError) as ex:
+                startup_status.value = f"Could not open database: {ex}"
+                startup_status.color = palette["negative"]
+                page.update()
+                return
+            finish_open_database()
+            return
+
         selected = await file_picker.pick_files(
             dialog_title="Open Pledger database",
             file_type=ft.FilePickerFileType.CUSTOM,
@@ -3371,7 +3418,6 @@ def main(page: ft.Page):
         if not selected:
             return
 
-        global DB_PATH
         if is_android:
             try:
                 if selected[0].bytes is None:
@@ -3392,6 +3438,9 @@ def main(page: ft.Page):
             DB_PATH = Path(path).resolve()
             initialize_database()
 
+        finish_open_database()
+
+    def finish_open_database():
         appearance_state["dark"] = get_app_setting("dark_theme", "0") == "1"
         privacy_state["value"] = get_app_setting("hide_balances", "1") == "1"
         appearance_switch.value = appearance_state["dark"]
@@ -3405,12 +3454,22 @@ def main(page: ft.Page):
             startup_password.visible = True
             unlock_button.visible = True
             startup_buttons.visible = False
+            server_database_path.visible = False
         else:
             unlock_app()
         page.update()
 
     async def create_database_clicked(e):
         global DB_PATH
+        if is_web:
+            try:
+                DB_PATH = select_server_database(server_database_path.value, create=True)
+                finish_open_database()
+            except (OSError, sqlite3.Error, ValueError) as ex:
+                startup_status.value = f"Could not create database: {ex}"
+                startup_status.color = palette["negative"]
+                page.update()
+            return
         if is_android:
             try:
                 DB_PATH = android_select_database()
@@ -3469,6 +3528,7 @@ def main(page: ft.Page):
             startup_password.visible = True
             unlock_button.visible = True
             startup_buttons.visible = False
+            server_database_path.visible = False
             page.update()
         else:
             unlock_app()
@@ -3510,6 +3570,7 @@ def main(page: ft.Page):
                     startup_status,
                     ft.Container(height=8),
                     local_database_selector,
+                    *([server_database_path] if is_web else []),
                     startup_buttons,
                     startup_password,
                     unlock_button,
@@ -3533,10 +3594,32 @@ def main(page: ft.Page):
         ),
     )
 
-    refresh_all()
+    if startup_database is not None:
+        finish_open_database()
+    else:
+        refresh_all()
 
 
 # ---------------- START ----------------
 
+def run():
+    parser = argparse.ArgumentParser(description="Run the Pledger application.")
+    parser.add_argument(
+        "--database",
+        type=Path,
+        metavar="PATH",
+        help="Open an existing database at startup.",
+    )
+    args = parser.parse_args()
+    if args.database is None:
+        ft.run(main)
+        return
+    try:
+        database = select_server_database(str(args.database.resolve()))
+    except (OSError, sqlite3.Error, ValueError) as ex:
+        parser.error(f"Could not open database: {ex}")
+    ft.run(partial(main, startup_database=database))
+
+
 if __name__ == "__main__":
-    ft.run(main)
+    run()
