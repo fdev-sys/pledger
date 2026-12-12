@@ -34,8 +34,7 @@
           {% else %}<span class="user-avatar">{{ request.user.username|first|upper }}</span>{% endif %}
         </a>
         <a class="user-details" href="{% url 'profile_settings' %}"><strong>{{ request.user.username }}</strong><span>Profile settings</span></a>
-        <form class="logout-form" method="post" action="{% url 'logout' %}">
-          {% csrf_token %}<button class="link-button" type="submit" title="Logout">Exit</button>
+        <form class="logout-form" method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="link-button" type="submit" title="Logout">Exit</button>
         </form>
       </div>
     </aside>
