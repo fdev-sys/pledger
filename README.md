@@ -1,8 +1,9 @@
 # Pledger
 
-Pledger is a Django-based personal accounting application backed by a centralized
-SQLite database. It uses Django authentication, server-rendered HTML, exact decimal
-amounts, and a responsive light/dark interface.
+Pledger is a Django-based personal accounting application that uses SQLite locally
+and automatically switches to MySQL when hosted database variables are available.
+It uses Django authentication, server-rendered HTML, exact decimal amounts, and a
+responsive light/dark interface.
 
 ## Run Locally
 
@@ -49,8 +50,38 @@ BLOBs. The source database remains unchanged.
 ## Hosting
 
 Set `DJANGO_SECRET_KEY`, set `DJANGO_DEBUG=0`, and configure
-`DJANGO_ALLOWED_HOSTS` as a comma-separated host list. Use HTTPS and persistent
-storage for `db.sqlite3`.
+`DJANGO_ALLOWED_HOSTS` as a comma-separated host list.
+
+When `DB_HOST`, `DB_NAME`, and `DB_USERNAME` are available, Pledger automatically
+uses Django's MySQL backend with UTF-8 (utf8mb4), persistent connections, and the
+following injected values:
+
+- `DB_HOST`
+- `DB_PORT` (defaults to `3306`)
+- `DB_NAME`
+- `DB_USERNAME`
+- `DB_PASSWORD`
+
+The `MYSQL_*` equivalents (`MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE`,
+`MYSQL_USER`, `MYSQL_PASSWORD`) are also accepted. If the required values are not
+available, the application falls back to local `db.sqlite3`.
+
+Use these deployment commands on a POSIX/Linux host:
+
+```sh
+# Build command
+uv sync --frozen && uv run python manage.py collectstatic --noinput
+
+# Start command
+uv run python manage.py migrate && uv run uvicorn pledger_site.asgi:application --host 0.0.0.0 --port ${PORT:-8000}
+```
+
+Run migrations at startup so the MySQL credentials are available when Django
+connects. For local Windows usage, replace the start command with
+`.venv\Scripts\python.exe manage.py runserver`.
+
+Use HTTPS and keep `DB_*` values in the hosting platform's secret environment
+settings. They are never read from browser-side code.
 
 ## Archived Flet Implementation
 
