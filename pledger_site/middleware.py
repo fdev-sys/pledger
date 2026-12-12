@@ -1,0 +1,33 @@
+import re
+
+
+VALID_HEADER_NAME = re.compile(r"^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$")
+
+
+def sanitize_header_value(value):
+    if value is None:
+        return ""
+    return "".join(
+        character
+        for character in str(value)
+        if ord(character) >= 32
+        and ord(character) != 127
+        or ord(character) == 9
+    )
+
+
+class SafeResponseHeadersMiddleware:
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        response = self.get_response(request)
+        for name, value in list(response.items()):
+            if not VALID_HEADER_NAME.fullmatch(str(name)):
+                del response[name]
+                continue
+            cleaned_value = sanitize_header_value(value)
+            if cleaned_value != value:
+                del response[name]
+                response[name] = cleaned_value
+        return response

@@ -11,6 +11,9 @@ from django.core.management import call_command
 from django.test import TestCase
 from django.urls import reverse
 
+from pledger_site.middleware import SafeResponseHeadersMiddleware
+from pledger_site.asgi import sanitize_header_value
+
 from .models import (
     Account,
     AccountGroup,
@@ -63,6 +66,39 @@ class LedgerServiceTests(TestCase):
         )
         self.assertEqual(safe_response_content_type("text/plain\r\nX-Test: bad"), "application/octet-stream")
         self.assertEqual(safe_response_content_type("image/png"), "image/png")
+
+    def test_response_middleware_sanitizes_headers(self):
+        class HeaderResponse:
+            def __init__(self):
+                self.headers = {"X-Safe": "good\x00bad\r\nheader"}
+
+            def items(self):
+                return self.headers.items()
+
+            def __delitem__(self, name):
+                del self.headers[name]
+
+            def __setitem__(self, name, value):
+                self.headers[name] = value
+
+            def __getitem__(self, name):
+                return self.headers[name]
+
+        def get_response(request):
+            return HeaderResponse()
+
+        response = SafeResponseHeadersMiddleware(get_response)(object())
+        self.assertEqual(response["X-Safe"], "goodbadheader")
+
+    def test_asgi_response_header_values_are_sanitized(self):
+        self.assertEqual(
+            sanitize_header_value(b"good\x00bad\r\nvalue"),
+            b"goodbadvalue",
+        )
+        self.assertEqual(
+            sanitize_header_value("plain text"),
+            b"plain text",
+        )
 
     def test_transfer_is_atomic_and_changes_both_accounts(self):
         transfer = create_transfer(
