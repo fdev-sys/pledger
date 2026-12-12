@@ -85,7 +85,7 @@ TEMPLATES = [
     },
 ]
 
-WSGI_APPLICATION = 'pledger_site.wsgi.application'
+WSGI_APPLICATION = 'pledger_site.wsgi.app'
 
 
 # Database
