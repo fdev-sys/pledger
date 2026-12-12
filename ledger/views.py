@@ -12,6 +12,7 @@ from django.core.exceptions import ValidationError
 from django.db import models
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.utils.http import content_disposition_header
 from django.views.decorators.http import require_POST
 
 from .forms import (
@@ -58,6 +59,7 @@ from .services import (
     fund_project,
     ledger_summary,
     respond_to_foreign_transfer,
+    safe_response_content_type,
     send_connection_request,
     unblock_user,
     update_transaction,
@@ -238,7 +240,9 @@ def project_archive(request, project_id):
 def project_export(request, project_id):
     project = get_object_or_404(Project, id=project_id, user=request.user)
     response = HttpResponse(content_type="text/csv; charset=utf-8")
-    response["Content-Disposition"] = f'attachment; filename="project-{project.code}.csv"'
+    response["Content-Disposition"] = content_disposition_header(
+        "attachment", f"project-{project.code}.csv"
+    )
     response.write("\ufeff")
     writer = csv.writer(response)
     writer.writerow(("Date", "Kind", "From", "To", "Amount", "Fee", "Narration"))
@@ -671,8 +675,13 @@ def attachment_download(request, attachment_id):
     attachment = get_object_or_404(
         TransactionAttachment, id=attachment_id, user=request.user
     )
-    response = HttpResponse(bytes(attachment.file_data), content_type=attachment.mime_type)
-    response["Content-Disposition"] = f'attachment; filename="{attachment.original_name}"'
+    response = HttpResponse(
+        bytes(attachment.file_data),
+        content_type=safe_response_content_type(attachment.mime_type),
+    )
+    response["Content-Disposition"] = content_disposition_header(
+        "attachment", attachment.original_name
+    )
     return response
 
 
@@ -800,7 +809,7 @@ def profile_avatar(request):
         return HttpResponse(status=404)
     return HttpResponse(
         bytes(preference.avatar_data),
-        content_type=preference.avatar_mime_type or "application/octet-stream",
+        content_type=safe_response_content_type(preference.avatar_mime_type),
         headers={"Cache-Control": "private, max-age=3600"},
     )
 

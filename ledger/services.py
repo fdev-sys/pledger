@@ -1,4 +1,5 @@
 import mimetypes
+import re
 import secrets
 import string
 from decimal import Decimal
@@ -498,6 +499,7 @@ def ledger_summary(user):
 
 def safe_attachment_name(filename):
     name = Path(str(filename or "")).name.strip()
+    name = "".join(character for character in name if character.isprintable())
     for character in '<>:"/\\|?*':
         name = name.replace(character, "_")
     name = name.strip(" ._")
@@ -506,6 +508,16 @@ def safe_attachment_name(filename):
     if Path(name).suffix.lower() not in ALLOWED_ATTACHMENT_EXTENSIONS:
         raise ValidationError("This file type is not allowed.")
     return name
+
+
+def safe_response_content_type(value):
+    value = "".join(character for character in str(value or "") if character.isprintable()).strip()
+    if re.fullmatch(
+        r"[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+(?:\s*;[^;\r\n]+)*",
+        value,
+    ):
+        return value
+    return "application/octet-stream"
 
 
 @transaction.atomic
@@ -523,7 +535,9 @@ def add_attachment(*, user, transaction_key, uploaded_file):
         raise ValidationError(
             f"Attachment limit exceeded. Only {remaining / 1024 / 1024:.2f} MB remains."
         )
-    mime_type = uploaded_file.content_type or mimetypes.guess_type(original_name)[0]
+    mime_type = safe_response_content_type(
+        uploaded_file.content_type or mimetypes.guess_type(original_name)[0]
+    )
     return TransactionAttachment.objects.create(
         user=user,
         transaction_key=transaction_key,

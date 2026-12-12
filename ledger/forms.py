@@ -2,6 +2,8 @@ from django import forms
 from django.contrib.auth.forms import UserCreationForm
 from django.contrib.auth.models import User
 
+from .services import safe_response_content_type
+
 from .models import (
     Account,
     AccountGroup,
@@ -256,7 +258,7 @@ class ProfileForm(forms.Form):
         elif self.cleaned_data.get("avatar"):
             avatar = self.cleaned_data["avatar"]
             self.preference.avatar_data = avatar.read()
-            self.preference.avatar_mime_type = avatar.content_type
+            self.preference.avatar_mime_type = safe_response_content_type(avatar.content_type)
             self.preference.avatar_name = avatar.name[:255]
         self.preference.save()
         return self.user

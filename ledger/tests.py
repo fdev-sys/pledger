@@ -38,6 +38,8 @@ from .services import (
     ledger_summary,
     public_accounts_for_connections,
     respond_to_foreign_transfer,
+    safe_attachment_name,
+    safe_response_content_type,
     send_connection_request,
 )
 
@@ -53,6 +55,14 @@ class LedgerServiceTests(TestCase):
         self.bank = Account.objects.create(
             user=self.user, account_code="BANK", name="Bank Account"
         )
+
+    def test_upload_header_values_are_sanitized(self):
+        self.assertEqual(
+            safe_attachment_name("receipt\r\nInjected.txt"),
+            "receiptInjected.txt",
+        )
+        self.assertEqual(safe_response_content_type("text/plain\r\nX-Test: bad"), "application/octet-stream")
+        self.assertEqual(safe_response_content_type("image/png"), "image/png")
 
     def test_transfer_is_atomic_and_changes_both_accounts(self):
         transfer = create_transfer(
