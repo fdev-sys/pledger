@@ -99,6 +99,10 @@ class LedgerServiceTests(TestCase):
             sanitize_header_value("plain text"),
             b"plain text",
         )
+        self.assertEqual(
+            sanitize_header_value(b" csrftoken=abc; Path=/; SameSite=Lax"),
+            b"csrftoken=abc; Path=/; SameSite=Lax",
+        )
 
     def test_transfer_is_atomic_and_changes_both_accounts(self):
         transfer = create_transfer(

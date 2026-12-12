@@ -22,11 +22,12 @@ VALID_HEADER_NAME = re.compile(rb"^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$")
 def sanitize_header_value(value):
     if isinstance(value, str):
         value = value.encode("latin-1", "replace")
-    return bytes(
+    cleaned = bytes(
         byte
         for byte in value
         if byte == 9 or 32 <= byte <= 126
     )
+    return cleaned.strip(b" \t")
 
 
 async def application(scope, receive, send):

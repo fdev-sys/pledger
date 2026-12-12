@@ -25,7 +25,7 @@ def application(environ, start_response):
         character
         for character in str(value)
         if ord(character) >= 32 and ord(character) != 127 or ord(character) == 9
-      )
+      ).strip(" \t")
       if VALID_HEADER_NAME.fullmatch(str(name)):
         cleaned_headers.append((name, cleaned_value))
     return start_response(status, cleaned_headers, exc_info)

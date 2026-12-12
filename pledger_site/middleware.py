@@ -13,7 +13,7 @@ def sanitize_header_value(value):
         if ord(character) >= 32
         and ord(character) != 127
         or ord(character) == 9
-    )
+    ).strip(" \t")
 
 
 class SafeResponseHeadersMiddleware:
