@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Reports | Pledger{% endblock %}
+{% block content %}
+<div class="page-heading"><h1>Account balances</h1><a class="button" href="{% url 'balances_export' %}">Export CSV</a></div>
+<section class="box">
+  <p>Ledger balance: <strong>{% if preference.hide_balances %}Hidden{% else %}{{ summary.balance }}{% endif %}</strong></p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Code</th><th>Name</th><th>Type</th><th>Owner</th><th>Group</th><th>Opening</th><th>Current</th><th>Status</th></tr></thead>
+    <tbody>{% for account in accounts %}<tr>
+      <td>{{ account.account_code }}</td><td>{{ account.name }}</td><td>{{ account.account_type }}</td>
+      <td>{{ account.owner|default:"-" }}</td><td>{{ account.group|default:"-" }}</td>
+      <td>{% if preference.hide_balances %}Hidden{% else %}{{ account.opening_balance }}{% endif %}</td>
+      <td>{% if preference.hide_balances %}Hidden{% else %}{{ account.current_balance }}{% endif %}</td>
+      <td>{% if account.active %}Active{% else %}Archived{% endif %}</td>
+    </tr>{% empty %}<tr><td colspan="8">No accounts.</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endblock %}

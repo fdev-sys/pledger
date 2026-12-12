@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}Settings | Pledger{% endblock %}
+{% block content %}
+<section class="box form-box">
+  <div class="page-heading"><div><h1>Settings</h1><p class="muted">Ledger display and attachment preferences.</p></div><a class="button secondary" href="{% url 'profile_settings' %}">Profile</a></div>
+  <form method="post">{% csrf_token %}{{ form.as_p }}<button type="submit">Save settings</button></form>
+</section>
+{% endblock %}

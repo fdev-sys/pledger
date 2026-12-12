@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Projects | Pledger{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div><h1>Projects</h1><p class="muted">Dedicated funding pools and project accounts.</p></div>
+  <a class="button" href="{% url 'project_create' %}">Create project</a>
+</div>
+<div class="segmented-control" aria-label="Project status">
+  <a class="{% if active_status == 'active' %}active{% endif %}" href="{% url 'project_list' %}?status=active">Active</a>
+  <a class="{% if active_status == 'archived' %}active{% endif %}" href="{% url 'project_list' %}?status=archived">Archived</a>
+  <a class="{% if active_status == 'all' %}active{% endif %}" href="{% url 'project_list' %}?status=all">All</a>
+</div>
+<section class="project-grid">
+  {% for project in projects %}
+  <article class="box project-card">
+    <div class="project-card-head"><span class="badge">{{ project.code }}</span><span class="muted">{% if project.active %}Active{% else %}Archived{% endif %}</span></div>
+    <h2><a href="{% url 'project_detail' project.id %}">{{ project.name }}</a></h2>
+    <p class="muted">{{ project.description|default:"No description"|truncatechars:120 }}</p>
+    <div class="project-metrics">
+      <div><span>Funded</span><strong>{{ project.funded_amount }}</strong></div>
+      <div><span>Available</span><strong>{{ project.available_balance }}</strong></div>
+    </div>
+    <a class="button secondary" href="{% url 'project_detail' project.id %}">Open project</a>
+  </article>
+  {% empty %}
+  <section class="box empty-state"><h2>No {{ active_status }} projects</h2><p class="muted">Choose another status view or create a new project.</p><a class="button" href="{% url 'project_create' %}">Create project</a></section>
+  {% endfor %}
+</section>
+{% endblock %}

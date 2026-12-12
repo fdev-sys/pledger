@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Login | Pledger{% endblock %}
+{% block content %}
+<section class="auth-box">
+  <h1>Login</h1>
+  <form method="post">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button type="submit">Login</button>
+  </form>
+  <p><a href="{% url 'signup' %}">Create an account</a></p>
+</section>
+{% endblock %}

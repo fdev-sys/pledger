@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Accounts | Pledger{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <h1>Accounts</h1>
+  <a class="button" href="{% url 'account_create' %}">Create account</a>
+</div>
+<div class="segmented-control" aria-label="Account status">
+  <a class="{% if active_status == 'active' %}active{% endif %}" href="{% url 'account_list' %}?status=active">Active</a>
+  <a class="{% if active_status == 'archived' %}active{% endif %}" href="{% url 'account_list' %}?status=archived">Archived</a>
+  <a class="{% if active_status == 'all' %}active{% endif %}" href="{% url 'account_list' %}?status=all">All</a>
+</div>
+<section class="box">
+  <form method="get" class="actions">
+    <input type="hidden" name="status" value="{{ active_status }}">
+    <input type="search" name="search" value="{{ search }}" placeholder="Search accounts">
+    <button type="submit">Search</button>
+  </form>
+</section>
+<section class="box">
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Code</th><th>Name</th><th>Type</th><th>Visibility</th><th>Owner</th><th>Group</th><th>Balance</th><th>Status</th><th>Actions</th></tr></thead>
+      <tbody>
+      {% for account in accounts %}
+        <tr>
+          <td>{{ account.account_code }}</td>
+          <td>{{ account.name }}</td>
+          <td>{{ account.account_type }}</td>
+          <td>{% if account.is_public %}Public to connections{% else %}Private{% endif %}</td>
+          <td>{{ account.owner|default:"-" }}</td>
+          <td>{{ account.group|default:"-" }}</td>
+          <td>{% if preference.hide_balances %}Hidden{% else %}{{ account.current_balance }}{% endif %}</td>
+          <td>{% if account.active %}Active{% else %}Archived{% endif %}</td>
+          <td>
+            {% if account.active %}<a href="{% url 'account_edit' account.id %}">Edit</a>{% endif %}
+            {% if account.active and not account.protected %}
+              <form class="inline-form" method="post" action="{% url 'account_archive' account.id %}">
+                {% csrf_token %}<button class="link-button" type="submit">Archive</button>
+              </form>
+            {% endif %}
+          </td>
+        </tr>
+      {% empty %}<tr><td colspan="9">No {{ active_status }} accounts found.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

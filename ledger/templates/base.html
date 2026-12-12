@@ -1,0 +1,66 @@
+{% load static %}
+<!doctype html>
+<html lang="en" data-theme="{% if request.user.is_authenticated and request.user.ledger_preference.dark_theme %}dark{% else %}light{% endif %}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Pledger{% endblock %}</title>
+  <link rel="stylesheet" href="{% static 'ledger/style.css' %}">
+</head>
+<body>
+  {% if request.user.is_authenticated %}
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="{% url 'dashboard' %}">Pledger</a>
+      <nav aria-label="Main navigation">
+        <span class="nav-label">Workspace</span>
+        <a class="{% if request.resolver_match.url_name == 'dashboard' %}active{% endif %}" href="{% url 'dashboard' %}"><span class="nav-mark">D</span>Dashboard</a>
+        <a class="{% if 'account_' in request.resolver_match.url_name %}active{% endif %}" href="{% url 'account_list' %}"><span class="nav-mark">A</span>Accounts</a>
+        <a class="{% if 'project_' in request.resolver_match.url_name %}active{% endif %}" href="{% url 'project_list' %}"><span class="nav-mark">P</span>Projects</a>
+        <a class="{% if request.resolver_match.url_name == 'hierarchy' or 'owner_' in request.resolver_match.url_name or 'group_' in request.resolver_match.url_name %}active{% endif %}" href="{% url 'hierarchy' %}"><span class="nav-mark">O</span>Owners and groups</a>
+        <a class="{% if request.resolver_match.url_name == 'transaction_list' or request.resolver_match.url_name == 'transaction_create' or request.resolver_match.url_name == 'transaction_edit' or request.resolver_match.url_name == 'transaction_detail' %}active{% endif %}" href="{% url 'transaction_list' %}"><span class="nav-mark">T</span>Transactions</a>
+        <a class="{% if request.resolver_match.url_name == 'transfer_create' %}active{% endif %}" href="{% url 'transfer_create' %}"><span class="nav-mark">+</span>New transfer</a>
+        <span class="nav-label">Network</span>
+        <a class="{% if request.resolver_match.url_name == 'connections' %}active{% endif %}" href="{% url 'connections' %}"><span class="nav-mark">C</span>Connections</a>
+        <a class="{% if request.resolver_match.url_name == 'transfer_requests' %}active{% endif %}" href="{% url 'transfer_requests' %}"><span class="nav-mark">R</span>Transfer requests</a>
+        <span class="nav-label">System</span>
+        <a class="{% if request.resolver_match.url_name == 'reports' %}active{% endif %}" href="{% url 'reports' %}"><span class="nav-mark">B</span>Reports</a>
+        <a class="{% if request.resolver_match.url_name == 'profile_settings' or request.resolver_match.url_name == 'password_change' %}active{% endif %}" href="{% url 'profile_settings' %}"><span class="nav-mark">P</span>Profile</a>
+        <a class="{% if request.resolver_match.url_name == 'preferences' %}active{% endif %}" href="{% url 'preferences' %}"><span class="nav-mark">S</span>Settings</a>
+      </nav>
+      <div class="sidebar-user">
+        <a class="avatar-link" href="{% url 'profile_settings' %}" title="Profile settings">
+          {% if request.user.ledger_preference.avatar_data %}<img class="user-avatar" src="{% url 'profile_avatar' %}" alt="Profile icon">
+          {% else %}<span class="user-avatar">{{ request.user.username|first|upper }}</span>{% endif %}
+        </a>
+        <a class="user-details" href="{% url 'profile_settings' %}"><strong>{{ request.user.username }}</strong><span>Profile settings</span></a>
+        <form class="logout-form" method="post" action="{% url 'logout' %}">
+          {% csrf_token %}<button class="link-button" type="submit" title="Logout">Exit</button>
+        </form>
+      </div>
+    </aside>
+    <div class="workspace">
+      <header class="topbar">
+        <a class="mobile-brand brand" href="{% url 'dashboard' %}">Pledger</a>
+        <span class="topbar-path">Accounting workspace</span>
+        <span class="topbar-status">SQLite</span>
+      </header>
+  {% else %}
+  <header class="site-header auth-header">
+    <div class="header-inner"><a class="brand" href="{% url 'login' %}">Pledger</a><span class="muted">Accounting workspace</span></div>
+  </header>
+  {% endif %}
+  <main class="{% if not request.user.is_authenticated %}auth-main{% endif %}">
+    {% if messages %}
+      <div class="messages" aria-live="polite">
+        {% for message in messages %}<div class="message {{ message.tags }}">{{ message }}</div>{% endfor %}
+      </div>
+    {% endif %}
+    {% block content %}{% endblock %}
+  </main>
+  {% if request.user.is_authenticated %}
+    </div>
+  </div>
+  {% endif %}
+</body>
+</html>

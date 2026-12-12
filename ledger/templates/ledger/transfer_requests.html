@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Transfer requests | Pledger{% endblock %}
+{% block content %}
+<div class="page-heading"><h1>Transfer requests</h1><a class="button" href="{% url 'transfer_create' %}">New transfer</a></div>
+<section class="box">
+  <h2>Incoming</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Date</th><th>From</th><th>Destination account</th><th>Narration</th><th>Amount</th><th>Status</th><th>Actions</th></tr></thead>
+    <tbody>
+    {% for transfer in incoming %}<tr>
+      <td>{{ transfer.occurred_at|date:"Y-m-d H:i" }}</td><td>{{ transfer.user.username }}</td><td>{{ transfer.destination_account }}</td><td>{{ transfer.narration }}</td><td>{{ transfer.amount }}</td><td>{{ transfer.get_status_display }}</td>
+      <td>{% if transfer.status == 'pending' %}<form class="inline-form" method="post" action="{% url 'transfer_request_decide' transfer.id %}">{% csrf_token %}<input type="hidden" name="decision" value="accept"><button type="submit">Accept</button></form> <form class="inline-form" method="post" action="{% url 'transfer_request_decide' transfer.id %}">{% csrf_token %}<input type="hidden" name="decision" value="reject"><button class="secondary" type="submit">Reject</button></form>{% else %}-{% endif %}</td>
+    </tr>{% empty %}<tr><td colspan="7">No incoming requests.</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+</section>
+<section class="box">
+  <h2>Outgoing</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Date</th><th>To</th><th>Destination account</th><th>Narration</th><th>Amount</th><th>Status</th><th>Actions</th></tr></thead>
+    <tbody>
+    {% for transfer in outgoing %}<tr>
+      <td>{{ transfer.occurred_at|date:"Y-m-d H:i" }}</td><td>{{ transfer.destination_account.user.username }}</td><td>{{ transfer.destination_account }}</td><td>{{ transfer.narration }}</td><td>{{ transfer.amount }}</td><td>{{ transfer.get_status_display }}</td>
+      <td>{% if transfer.status == 'pending' %}<form class="inline-form" method="post" action="{% url 'transfer_request_cancel' transfer.id %}">{% csrf_token %}<button class="secondary" type="submit">Cancel</button></form>{% else %}-{% endif %}</td>
+    </tr>{% empty %}<tr><td colspan="7">No outgoing requests.</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endblock %}

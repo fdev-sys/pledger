@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Profile | Pledger{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div><h1>Profile</h1><p class="muted">Manage your identity and sign-in details.</p></div>
+  <a class="button secondary" href="{% url 'password_change' %}">Change password</a>
+</div>
+<section class="box form-box profile-panel">
+  <div class="profile-preview">
+    {% if preference.avatar_data %}<img class="profile-avatar" src="{% url 'profile_avatar' %}" alt="{{ request.user.username }} profile icon">
+    {% else %}<span class="profile-avatar profile-avatar-fallback">{{ request.user.username|first|upper }}</span>{% endif %}
+    <div><h2>{{ request.user.get_full_name|default:request.user.username }}</h2><p class="muted">@{{ request.user.username }}</p></div>
+  </div>
+  <form method="post" enctype="multipart/form-data">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <div class="actions">
+      <button type="submit">Save profile</button>
+      <a class="button secondary" href="{% url 'preferences' %}">App settings</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

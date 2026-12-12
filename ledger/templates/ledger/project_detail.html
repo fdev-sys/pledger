@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}{{ project.code }} | Pledger{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div><span class="badge">{{ project.code }}</span><h1>{{ project.name }}</h1><p class="muted">{{ project.description|default:"Project ledger" }}</p></div>
+  <div class="actions">
+    {% if project.active %}<a class="button" href="{% url 'project_fund' project.id %}">Fund project</a><a class="button secondary" href="{% url 'project_entry_create' project.id %}">Internal transfer</a>{% endif %}
+    <a class="button secondary" href="{% url 'project_export' project.id %}">Export CSV</a>
+  </div>
+</div>
+<section class="summary-grid">
+  <div class="box"><span>Total funded</span><strong>{{ project.funded_amount }}</strong></div>
+  <div class="box"><span>Total allocated</span><strong>{{ project.allocated_amount }}</strong></div>
+  <div class="box"><span>Available in pool</span><strong>{{ project.available_balance }}</strong></div>
+  <div class="box"><span>Project accounts</span><strong>{{ accounts|length }}</strong></div>
+</section>
+<section class="box">
+  <div class="page-heading"><h2>Dedicated accounts</h2>{% if project.active %}<a class="button secondary" href="{% url 'project_account_create' project.id %}">Add account</a>{% endif %}</div>
+  <div class="table-wrap"><table><thead><tr><th>Account</th><th>Category</th><th>Balance</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+  {% for account in accounts %}<tr><td>{{ account.name }}</td><td>{{ account.get_category_display }}</td><td>{{ account.balance }}</td><td>{% if account.active %}Active{% else %}Archived{% endif %}</td><td>{% if account.active %}<form class="inline-form" method="post" action="{% url 'project_account_archive' project.id account.id %}">{% csrf_token %}<button class="link-button" type="submit">Archive</button></form>{% else %}-{% endif %}</td></tr>{% empty %}<tr><td colspan="5">No dedicated project accounts.</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+<section class="box">
+  <h2>Funding</h2>
+  <div class="table-wrap"><table><thead><tr><th>Date</th><th>Source account</th><th>Amount</th><th>Fee</th><th>Narration</th></tr></thead><tbody>
+  {% for funding in fundings %}<tr><td>{{ funding.occurred_at|date:"Y-m-d H:i" }}</td><td>{{ funding.source_account }}</td><td>{{ funding.amount }}</td><td>{{ funding.fee }}</td><td>{{ funding.narration }}</td></tr>{% empty %}<tr><td colspan="5">No project funding yet.</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+<section class="box">
+  <h2>Internal activity</h2>
+  <div class="table-wrap"><table><thead><tr><th>Date</th><th>From</th><th>To</th><th>Amount</th><th>Narration</th></tr></thead><tbody>
+  {% for entry in entries %}<tr><td>{{ entry.occurred_at|date:"Y-m-d H:i" }}</td><td>{% if entry.source_account %}{{ entry.source_account }}{% else %}Project pool{% endif %}</td><td>{% if entry.destination_account %}{{ entry.destination_account }}{% else %}Project pool{% endif %}</td><td>{{ entry.amount }}</td><td>{{ entry.narration }}</td></tr>{% empty %}<tr><td colspan="5">No internal project activity.</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% if project.active %}<form method="post" action="{% url 'project_archive' project.id %}">{% csrf_token %}<button class="danger" type="submit">Archive project</button></form>{% endif %}
+{% endblock %}

@@ -1,0 +1,825 @@
+import csv
+import secrets
+from decimal import Decimal
+
+from django.contrib import messages
+from django.contrib.auth import get_user_model, login
+from django.contrib.auth.decorators import login_required
+from django.contrib.auth.mixins import LoginRequiredMixin
+from django.contrib.auth.views import PasswordChangeView
+from django.urls import reverse_lazy
+from django.core.exceptions import ValidationError
+from django.db import models
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.views.decorators.http import require_POST
+
+from .forms import (
+    AccountForm,
+    AttachmentForm,
+    ConnectionRequestForm,
+    GroupForm,
+    OwnerForm,
+    PreferenceForm,
+    ProfileForm,
+    ProjectAccountForm,
+    ProjectEntryForm,
+    ProjectForm,
+    ProjectFundingForm,
+    RegistrationForm,
+    TransactionFilterForm,
+    TransactionForm,
+    TransferForm,
+)
+from .models import (
+    Account,
+    AccountGroup,
+    AccountOwner,
+    Project,
+    ProjectAccount,
+    ProjectEntry,
+    ProjectFunding,
+    Transaction,
+    TransactionAttachment,
+    Transfer,
+    UserConnection,
+)
+from .services import (
+    add_attachment,
+    block_user,
+    cancel_foreign_transfer,
+    create_foreign_transfer,
+    create_transaction,
+    create_transfer,
+    decide_connection,
+    create_project_entry,
+    ensure_user_setup,
+    filtered_transactions,
+    fund_project,
+    ledger_summary,
+    respond_to_foreign_transfer,
+    send_connection_request,
+    unblock_user,
+    update_transaction,
+)
+
+
+def signup(request):
+    if request.method == "POST":
+        form = RegistrationForm(request.POST)
+        if form.is_valid():
+            user = form.save()
+            ensure_user_setup(user)
+            login(request, user)
+            return redirect("dashboard")
+    else:
+        form = RegistrationForm()
+    return render(request, "registration/signup.html", {"form": form})
+
+
+@login_required
+def dashboard(request):
+    preference = ensure_user_setup(request.user)
+    recent = Transaction.objects.filter(user=request.user).select_related(
+        "account", "transfer"
+    )[:12]
+    connection_request_count = UserConnection.objects.filter(
+        status=UserConnection.PENDING
+    ).filter(models.Q(user_a=request.user) | models.Q(user_b=request.user)).exclude(
+        requested_by=request.user
+    ).count()
+    transfer_request_count = Transfer.objects.filter(
+        is_foreign=True,
+        status=Transfer.PENDING,
+        destination_account__user=request.user,
+    ).count()
+    return render(
+        request,
+        "ledger/dashboard.html",
+        {
+            "summary": ledger_summary(request.user),
+            "recent": recent,
+            "preference": preference,
+            "connection_request_count": connection_request_count,
+            "transfer_request_count": transfer_request_count,
+        },
+    )
+
+
+@login_required
+def project_list(request):
+    status = request.GET.get("status", "active")
+    projects = Project.objects.filter(user=request.user)
+    if status == "archived":
+        projects = projects.filter(active=False)
+    elif status != "all":
+        status = "active"
+        projects = projects.filter(active=True)
+    return render(
+        request,
+        "ledger/project_list.html",
+        {"projects": projects, "active_status": status},
+    )
+
+
+@login_required
+def project_create(request):
+    form = ProjectForm(request.POST or None, user=request.user)
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, "Project created.")
+        return redirect("project_list")
+    return render(request, "ledger/form.html", {"form": form, "title": "Create project"})
+
+
+@login_required
+def project_detail(request, project_id):
+    project = get_object_or_404(Project, id=project_id, user=request.user)
+    accounts = ProjectAccount.objects.filter(project=project)
+    entries = ProjectEntry.objects.filter(project=project).select_related(
+        "source_account", "destination_account"
+    )[:30]
+    fundings = ProjectFunding.objects.filter(project=project).select_related(
+        "source_account", "source_transaction"
+    )[:20]
+    return render(
+        request,
+        "ledger/project_detail.html",
+        {
+            "project": project,
+            "accounts": accounts,
+            "entries": entries,
+            "fundings": fundings,
+        },
+    )
+
+
+@login_required
+def project_account_create(request, project_id):
+    project = get_object_or_404(Project, id=project_id, user=request.user, active=True)
+    form = ProjectAccountForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        account = form.save(commit=False)
+        account.project = project
+        try:
+            account.full_clean()
+            account.save()
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            messages.success(request, "Project account created.")
+            return redirect("project_detail", project_id=project.id)
+    return render(
+        request,
+        "ledger/form.html",
+        {"form": form, "title": f"Add account to {project.name}"},
+    )
+
+
+@login_required
+def project_fund(request, project_id):
+    project = get_object_or_404(Project, id=project_id, user=request.user, active=True)
+    form = ProjectFundingForm(request.POST or None, user=request.user)
+    if request.method == "POST" and form.is_valid():
+        try:
+            fund_project(project=project, **form.cleaned_data)
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            messages.success(request, "Project funded.")
+            return redirect("project_detail", project_id=project.id)
+    return render(request, "ledger/form.html", {"form": form, "title": "Fund project"})
+
+
+@login_required
+def project_entry_create(request, project_id):
+    project = get_object_or_404(Project, id=project_id, user=request.user, active=True)
+    form = ProjectEntryForm(request.POST or None, project=project)
+    if request.method == "POST" and form.is_valid():
+        try:
+            create_project_entry(project=project, **form.cleaned_data)
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            messages.success(request, "Project transfer completed.")
+            return redirect("project_detail", project_id=project.id)
+    return render(
+        request,
+        "ledger/form.html",
+        {"form": form, "title": "Internal project transfer"},
+    )
+
+
+@login_required
+@require_POST
+def project_account_archive(request, project_id, account_id):
+    project = get_object_or_404(Project, id=project_id, user=request.user)
+    account = get_object_or_404(ProjectAccount, id=account_id, project=project)
+    if account.balance != Decimal("0"):
+        messages.error(request, "Return the project account balance before archiving it.")
+    else:
+        account.active = False
+        account.save(update_fields=("active",))
+        messages.success(request, "Project account archived.")
+    return redirect("project_detail", project_id=project.id)
+
+
+@login_required
+@require_POST
+def project_archive(request, project_id):
+    project = get_object_or_404(Project, id=project_id, user=request.user)
+    project.active = False
+    project.save(update_fields=("active",))
+    messages.success(request, "Project archived.")
+    return redirect("project_list")
+
+
+@login_required
+def project_export(request, project_id):
+    project = get_object_or_404(Project, id=project_id, user=request.user)
+    response = HttpResponse(content_type="text/csv; charset=utf-8")
+    response["Content-Disposition"] = f'attachment; filename="project-{project.code}.csv"'
+    response.write("\ufeff")
+    writer = csv.writer(response)
+    writer.writerow(("Date", "Kind", "From", "To", "Amount", "Fee", "Narration"))
+    rows = []
+    for funding in ProjectFunding.objects.filter(project=project).select_related("source_account"):
+        rows.append((funding.occurred_at, "Funding", funding.source_account.account_code, "Project pool", funding.amount, funding.fee, funding.narration))
+    for entry in ProjectEntry.objects.filter(project=project).select_related("source_account", "destination_account"):
+        rows.append((entry.occurred_at, "Internal", entry.source_account.name if entry.source_account else "Project pool", entry.destination_account.name if entry.destination_account else "Project pool", entry.amount, 0, entry.narration))
+    for row in sorted(rows, key=lambda item: item[0], reverse=True):
+        writer.writerow(row)
+    return response
+
+
+@login_required
+def account_list(request):
+    preference = ensure_user_setup(request.user)
+    status = request.GET.get("status", "active")
+    accounts = Account.objects.filter(user=request.user).select_related("owner", "group")
+    if status == "archived":
+        accounts = accounts.filter(active=False)
+    elif status != "all":
+        status = "active"
+        accounts = accounts.filter(active=True)
+    search = request.GET.get("search", "").strip()
+    if search:
+        accounts = accounts.filter(
+            models.Q(account_code__icontains=search)
+            | models.Q(name__icontains=search)
+            | models.Q(owner__name__icontains=search)
+            | models.Q(group__name__icontains=search)
+        )
+    return render(
+        request,
+        "ledger/account_list.html",
+        {
+            "accounts": accounts,
+            "search": search,
+            "active_status": status,
+            "preference": preference,
+        },
+    )
+
+
+@login_required
+def account_create(request):
+    ensure_user_setup(request.user)
+    form = AccountForm(request.POST or None, user=request.user)
+    if request.method == "POST" and form.is_valid():
+        account = form.save(commit=False)
+        account.user = request.user
+        account.save()
+        messages.success(request, "Account created.")
+        return redirect("account_list")
+    return render(request, "ledger/form.html", {"form": form, "title": "Create account"})
+
+
+@login_required
+def account_edit(request, account_id):
+    account = get_object_or_404(Account, id=account_id, user=request.user)
+    form = AccountForm(request.POST or None, instance=account, user=request.user)
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, "Account updated.")
+        return redirect("account_list")
+    return render(request, "ledger/form.html", {"form": form, "title": "Edit account"})
+
+
+@login_required
+@require_POST
+def account_archive(request, account_id):
+    account = get_object_or_404(Account, id=account_id, user=request.user)
+    if account.protected:
+        messages.error(request, "The Cash Account cannot be archived.")
+    else:
+        account.active = False
+        account.save(update_fields=("active",))
+        messages.success(request, "Account archived.")
+    return redirect("account_list")
+
+
+@login_required
+def hierarchy(request):
+    ensure_user_setup(request.user)
+    owners = AccountOwner.objects.filter(user=request.user).order_by("name")
+    groups = AccountGroup.objects.filter(user=request.user).select_related("owner")
+    return render(
+        request,
+        "ledger/hierarchy.html",
+        {"owners": owners, "groups": groups},
+    )
+
+
+@login_required
+def owner_create(request):
+    form = OwnerForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        owner = form.save(commit=False)
+        owner.user = request.user
+        try:
+            owner.full_clean()
+            owner.save()
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            return redirect("hierarchy")
+    return render(request, "ledger/form.html", {"form": form, "title": "Create owner"})
+
+
+@login_required
+def owner_edit(request, owner_id):
+    owner = get_object_or_404(AccountOwner, id=owner_id, user=request.user)
+    form = OwnerForm(request.POST or None, instance=owner)
+    if request.method == "POST" and form.is_valid():
+        try:
+            owner = form.save(commit=False)
+            owner.full_clean()
+            owner.save()
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            return redirect("hierarchy")
+    return render(request, "ledger/form.html", {"form": form, "title": "Edit owner"})
+
+
+@login_required
+def group_create(request):
+    form = GroupForm(request.POST or None, user=request.user)
+    if request.method == "POST" and form.is_valid():
+        group = form.save(commit=False)
+        group.user = request.user
+        try:
+            group.full_clean()
+            group.save()
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            return redirect("hierarchy")
+    return render(request, "ledger/form.html", {"form": form, "title": "Create group"})
+
+
+@login_required
+def group_edit(request, group_id):
+    group = get_object_or_404(AccountGroup, id=group_id, user=request.user)
+    form = GroupForm(request.POST or None, instance=group, user=request.user)
+    if request.method == "POST" and form.is_valid():
+        updated = form.save(commit=False)
+        updated.user = request.user
+        try:
+            updated.full_clean()
+            updated.save()
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            return redirect("hierarchy")
+    return render(request, "ledger/form.html", {"form": form, "title": "Edit group"})
+
+
+@login_required
+def transaction_list(request):
+    preference = ensure_user_setup(request.user)
+    filters = TransactionFilterForm(request.GET or None, user=request.user)
+    if filters.is_valid():
+        filter_values = filters.cleaned_data
+    else:
+        filter_values = {}
+    transactions = filtered_transactions(request.user, filter_values)
+    return render(
+        request,
+        "ledger/transaction_list.html",
+        {
+            "filters": filters,
+            "transactions": transactions,
+            "active_scope": filter_values.get("scope") or "all",
+            "preference": preference,
+        },
+    )
+
+
+@login_required
+def transaction_create(request):
+    ensure_user_setup(request.user)
+    form = TransactionForm(request.POST or None, user=request.user)
+    if request.method == "POST" and form.is_valid():
+        entry = create_transaction(user=request.user, **form.cleaned_data)
+        messages.success(request, "Transaction created.")
+        return redirect("transaction_detail", entry_id=entry.id)
+    return render(request, "ledger/form.html", {"form": form, "title": "New transaction"})
+
+
+@login_required
+def transfer_create(request):
+    ensure_user_setup(request.user)
+    initial = {"idempotency_token": secrets.token_hex(24)}
+    form = TransferForm(request.POST or None, user=request.user, initial=initial)
+    if request.method == "POST" and form.is_valid():
+        values = form.cleaned_data.copy()
+        try:
+            if values.pop("foreign_transaction"):
+                values["destination_account"] = values.pop("foreign_destination")
+                create_foreign_transfer(user=request.user, **values)
+                messages.success(request, "Foreign transfer request sent.")
+                return redirect("transfer_requests")
+            values.pop("foreign_destination")
+            values.pop("idempotency_token")
+            transfer = create_transfer(user=request.user, **values)
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            entry = transfer.transactions.filter(kind=Transaction.WITHDRAWAL).first()
+            messages.success(request, "Transfer created.")
+            return redirect("transaction_detail", entry_id=entry.id)
+    return render(
+        request,
+        "ledger/transfer_form.html",
+        {"form": form, "title": "New transfer"},
+    )
+
+
+@login_required
+def connections(request):
+    connection_form = ConnectionRequestForm(request.POST or None)
+    if request.method == "POST" and connection_form.is_valid():
+        try:
+            send_connection_request(
+                requester=request.user,
+                username=connection_form.cleaned_data["username"],
+            )
+        except ValidationError as error:
+            connection_form.add_error("username", error)
+        else:
+            messages.success(request, "Connection request sent.")
+            return redirect("connections")
+    all_connections = UserConnection.objects.filter(
+        models.Q(user_a=request.user) | models.Q(user_b=request.user)
+    ).select_related("user_a", "user_b", "requested_by", "blocked_by").order_by("-updated_at")
+    return render(
+        request,
+        "ledger/connections.html",
+        {"connections": all_connections, "form": connection_form},
+    )
+
+
+@login_required
+@require_POST
+def connection_decide(request, connection_id):
+    connection = get_object_or_404(
+        UserConnection.objects.filter(models.Q(user_a=request.user) | models.Q(user_b=request.user)),
+        id=connection_id,
+    )
+    try:
+        decide_connection(
+            connection=connection,
+            user=request.user,
+            accept=request.POST.get("decision") == "accept",
+        )
+    except ValidationError as error:
+        messages.error(request, "; ".join(error.messages))
+    else:
+        messages.success(request, "Connection request updated.")
+    return redirect("connections")
+
+
+@login_required
+@require_POST
+def connection_block(request, user_id):
+    other_user = get_object_or_404(get_user_model(), id=user_id)
+    try:
+        block_user(user=request.user, other_user=other_user)
+    except ValidationError as error:
+        messages.error(request, "; ".join(error.messages))
+    else:
+        messages.success(request, "User blocked.")
+    return redirect("connections")
+
+
+@login_required
+@require_POST
+def connection_unblock(request, connection_id):
+    connection = get_object_or_404(
+        UserConnection.objects.filter(models.Q(user_a=request.user) | models.Q(user_b=request.user)),
+        id=connection_id,
+    )
+    try:
+        unblock_user(connection=connection, user=request.user)
+    except ValidationError as error:
+        messages.error(request, "; ".join(error.messages))
+    else:
+        messages.success(request, "User unblocked.")
+    return redirect("connections")
+
+
+@login_required
+def transfer_requests(request):
+    incoming = Transfer.objects.filter(
+        is_foreign=True,
+        destination_account__user=request.user,
+    ).select_related("user", "source_account", "destination_account").order_by("-occurred_at")
+    outgoing = Transfer.objects.filter(
+        is_foreign=True,
+        user=request.user,
+    ).select_related("destination_account__user", "source_account").order_by("-occurred_at")
+    return render(
+        request,
+        "ledger/transfer_requests.html",
+        {"incoming": incoming, "outgoing": outgoing},
+    )
+
+
+@login_required
+@require_POST
+def transfer_request_decide(request, transfer_id):
+    transfer = get_object_or_404(
+        Transfer,
+        id=transfer_id,
+        is_foreign=True,
+        destination_account__user=request.user,
+    )
+    try:
+        respond_to_foreign_transfer(
+            transfer=transfer,
+            user=request.user,
+            accept=request.POST.get("decision") == "accept",
+        )
+    except ValidationError as error:
+        messages.error(request, "; ".join(error.messages))
+    else:
+        messages.success(request, "Transfer request updated.")
+    return redirect("transfer_requests")
+
+
+@login_required
+@require_POST
+def transfer_request_cancel(request, transfer_id):
+    transfer = get_object_or_404(
+        Transfer, id=transfer_id, is_foreign=True, user=request.user
+    )
+    try:
+        cancel_foreign_transfer(transfer=transfer, user=request.user)
+    except ValidationError as error:
+        messages.error(request, "; ".join(error.messages))
+    else:
+        messages.success(request, "Transfer request cancelled.")
+    return redirect("transfer_requests")
+
+
+@login_required
+def transaction_edit(request, entry_id):
+    entry = get_object_or_404(Transaction, id=entry_id, user=request.user)
+    if entry.transfer_id:
+        messages.error(request, "Delete and recreate transfers to keep both sides consistent.")
+        return redirect("transaction_detail", entry_id=entry.id)
+    if ProjectFunding.objects.filter(source_transaction=entry).exists():
+        messages.error(request, "Project funding transactions are managed from the project ledger.")
+        return redirect("transaction_detail", entry_id=entry.id)
+    initial = {
+        "kind": entry.kind,
+        "account": entry.account,
+        "amount": entry.amount,
+        "fee": entry.fee,
+        "label": entry.label,
+        "narration": entry.narration,
+    }
+    form = TransactionForm(request.POST or initial, user=request.user)
+    if request.method == "POST" and form.is_valid():
+        update_transaction(entry, **form.cleaned_data)
+        messages.success(request, "Transaction updated.")
+        return redirect("transaction_detail", entry_id=entry.id)
+    return render(request, "ledger/form.html", {"form": form, "title": "Edit transaction"})
+
+
+@login_required
+def transaction_detail(request, entry_id):
+    preference = ensure_user_setup(request.user)
+    entry = get_object_or_404(
+        Transaction.objects.select_related("account", "account__owner", "account__group", "transfer"),
+        id=entry_id,
+        user=request.user,
+    )
+    key = entry.transfer.public_id if entry.transfer_id else entry.public_id
+    project_funding = ProjectFunding.objects.filter(source_transaction=entry).select_related("project").first()
+    attachments = TransactionAttachment.objects.filter(user=request.user, transaction_key=key)
+    attachment_form = AttachmentForm(request.POST or None, request.FILES or None)
+    if request.method == "POST" and attachment_form.is_valid():
+        try:
+            add_attachment(
+                user=request.user,
+                transaction_key=key,
+                uploaded_file=attachment_form.cleaned_data["attachment"],
+            )
+        except ValidationError as error:
+            attachment_form.add_error("attachment", error)
+        else:
+            messages.success(request, "Attachment uploaded.")
+            return redirect("transaction_detail", entry_id=entry.id)
+    return render(
+        request,
+        "ledger/transaction_detail.html",
+        {
+            "entry": entry,
+            "project_funding": project_funding,
+            "attachments": attachments,
+            "attachment_form": attachment_form,
+            "preference": preference,
+        },
+    )
+
+
+@login_required
+@require_POST
+def transaction_delete(request, entry_id):
+    entry = get_object_or_404(Transaction, id=entry_id, user=request.user)
+    if entry.transfer_id and entry.transfer.is_foreign:
+        messages.error(request, "Accepted foreign transfers cannot be deleted.")
+        return redirect("transaction_detail", entry_id=entry.id)
+    if ProjectFunding.objects.filter(source_transaction=entry).exists():
+        messages.error(request, "Project funding transactions cannot be deleted independently.")
+        return redirect("transaction_detail", entry_id=entry.id)
+    key = entry.transfer.public_id if entry.transfer_id else entry.public_id
+    TransactionAttachment.objects.filter(user=request.user, transaction_key=key).delete()
+    if entry.transfer_id:
+        entry.transfer.delete()
+    else:
+        entry.delete()
+    messages.success(request, "Transaction deleted.")
+    return redirect("transaction_list")
+
+
+@login_required
+def attachment_download(request, attachment_id):
+    attachment = get_object_or_404(
+        TransactionAttachment, id=attachment_id, user=request.user
+    )
+    response = HttpResponse(bytes(attachment.file_data), content_type=attachment.mime_type)
+    response["Content-Disposition"] = f'attachment; filename="{attachment.original_name}"'
+    return response
+
+
+@login_required
+@require_POST
+def attachment_delete(request, attachment_id):
+    attachment = get_object_or_404(
+        TransactionAttachment, id=attachment_id, user=request.user
+    )
+    entry = Transaction.objects.filter(
+        user=request.user
+    ).filter(
+        models.Q(public_id=attachment.transaction_key)
+        | models.Q(transfer__public_id=attachment.transaction_key)
+    ).first()
+    attachment.delete()
+    messages.success(request, "Attachment deleted.")
+    if entry:
+        return redirect("transaction_detail", entry_id=entry.id)
+    return redirect("transaction_list")
+
+
+@login_required
+def reports(request):
+    preference = ensure_user_setup(request.user)
+    accounts = Account.objects.filter(user=request.user).select_related("owner", "group")
+    return render(
+        request,
+        "ledger/reports.html",
+        {"accounts": accounts, "summary": ledger_summary(request.user), "preference": preference},
+    )
+
+
+@login_required
+def transactions_export(request):
+    filters = TransactionFilterForm(request.GET or None, user=request.user)
+    values = filters.cleaned_data if filters.is_valid() else {}
+    rows = filtered_transactions(request.user, values)
+    response = HttpResponse(content_type="text/csv; charset=utf-8")
+    response["Content-Disposition"] = 'attachment; filename="transactions.csv"'
+    response.write("\ufeff")
+    writer = csv.writer(response)
+    writer.writerow((
+        "Transaction ID", "Date and time", "Type", "Amount", "Fee", "Narration",
+        "Label", "Account", "Account number", "Owner", "Group", "Counterparty user", "Counterparty account", "Transfer ID",
+    ))
+    for entry in rows:
+        counterparty_user = ""
+        counterparty_account = ""
+        if entry.transfer and entry.transfer.is_foreign:
+            counterparty = (
+                entry.transfer.destination_account
+                if entry.transfer.user_id == request.user.id
+                else entry.transfer.source_account
+            )
+            counterparty_user = counterparty.user.username
+            counterparty_account = f"{counterparty.account_code} - {counterparty.name}"
+        writer.writerow((
+            entry.public_id,
+            entry.occurred_at.isoformat(timespec="seconds"),
+            "Inter-user transfer" if entry.transfer and entry.transfer.is_foreign else entry.display_kind,
+            entry.amount,
+            entry.fee,
+            entry.narration,
+            entry.label,
+            entry.account.name,
+            entry.account.account_code,
+            entry.account.owner.name if entry.account.owner else "",
+            entry.account.group.name if entry.account.group else "",
+            counterparty_user,
+            counterparty_account,
+            entry.transfer.public_id if entry.transfer_id else "",
+        ))
+    return response
+
+
+@login_required
+def balances_export(request):
+    response = HttpResponse(content_type="text/csv; charset=utf-8")
+    response["Content-Disposition"] = 'attachment; filename="account-balances.csv"'
+    response.write("\ufeff")
+    writer = csv.writer(response)
+    writer.writerow((
+        "Account number", "Account name", "Account type", "Owner", "Group",
+        "Opening balance", "Current balance", "Status",
+    ))
+    for account in Account.objects.filter(user=request.user).select_related("owner", "group"):
+        writer.writerow((
+            account.account_code,
+            account.name,
+            account.account_type,
+            account.owner.name if account.owner else "",
+            account.group.name if account.group else "",
+            account.opening_balance,
+            account.current_balance,
+            "Active" if account.active else "Archived",
+        ))
+    return response
+
+
+@login_required
+def profile_settings(request):
+    preference = ensure_user_setup(request.user)
+    form = ProfileForm(
+        request.POST or None,
+        request.FILES or None,
+        user=request.user,
+        preference=preference,
+    )
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, "Profile updated.")
+        return redirect("profile_settings")
+    return render(
+        request,
+        "ledger/profile.html",
+        {"form": form, "preference": preference},
+    )
+
+
+@login_required
+def profile_avatar(request):
+    preference = ensure_user_setup(request.user)
+    if not preference.avatar_data:
+        return HttpResponse(status=404)
+    return HttpResponse(
+        bytes(preference.avatar_data),
+        content_type=preference.avatar_mime_type or "application/octet-stream",
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
+
+
+class ProfilePasswordChangeView(LoginRequiredMixin, PasswordChangeView):
+    template_name = "registration/password_change.html"
+    success_url = reverse_lazy("profile_settings")
+
+    def form_valid(self, form):
+        messages.success(self.request, "Password changed.")
+        return super().form_valid(form)
+
+
+@login_required
+def preferences(request):
+    preference = ensure_user_setup(request.user)
+    form = PreferenceForm(request.POST or None, instance=preference)
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, "Settings saved.")
+        return redirect("preferences")
+    return render(request, "ledger/settings.html", {"form": form})

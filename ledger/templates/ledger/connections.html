@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Connections | Pledger{% endblock %}
+{% block content %}
+<div class="page-heading"><h1>Connections</h1></div>
+<section class="box form-box">
+  <h2>Add connection</h2>
+  <p class="muted">Enter the exact username. Users are not searchable.</p>
+  <form method="post">{% csrf_token %}{{ form.as_p }}<button type="submit">Send request</button></form>
+</section>
+<section class="box">
+  <div class="table-wrap"><table>
+    <thead><tr><th>User</th><th>Status</th><th>Actions</th></tr></thead>
+    <tbody>
+    {% for connection in connections %}
+      <tr>
+        <td>{% if connection.user_a_id == request.user.id %}{{ connection.user_b.username }}{% else %}{{ connection.user_a.username }}{% endif %}</td>
+        <td>
+          {% if connection.status == 'blocked' %}Blocked{% if connection.blocked_by_id != request.user.id %} by other user{% endif %}
+          {% elif connection.status == 'pending' %}Pending
+          {% elif connection.status == 'accepted' %}Connected
+          {% else %}Rejected{% endif %}
+        </td>
+        <td class="actions">
+          {% if connection.status == 'pending' and connection.requested_by_id != request.user.id %}
+            <form class="inline-form" method="post" action="{% url 'connection_decide' connection.id %}">{% csrf_token %}<input type="hidden" name="decision" value="accept"><button type="submit">Accept</button></form>
+            <form class="inline-form" method="post" action="{% url 'connection_decide' connection.id %}">{% csrf_token %}<input type="hidden" name="decision" value="reject"><button class="secondary" type="submit">Reject</button></form>
+          {% endif %}
+          {% if connection.status == 'blocked' %}
+            {% if connection.blocked_by_id == request.user.id %}<form class="inline-form" method="post" action="{% url 'connection_unblock' connection.id %}">{% csrf_token %}<button class="secondary" type="submit">Unblock</button></form>{% endif %}
+          {% else %}
+            <form class="inline-form" method="post" action="{% if connection.user_a_id == request.user.id %}{% url 'connection_block' connection.user_b_id %}{% else %}{% url 'connection_block' connection.user_a_id %}{% endif %}">{% csrf_token %}<button class="danger" type="submit">Block</button></form>
+          {% endif %}
+        </td>
+      </tr>
+    {% empty %}<tr><td colspan="3">No connections yet.</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endblock %}

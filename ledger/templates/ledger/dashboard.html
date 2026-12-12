@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Dashboard | Pledger{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <h1>Dashboard</h1>
+  <div class="actions">
+    <a class="button" href="{% url 'transaction_create' %}">New transaction</a>
+    <a class="button secondary" href="{% url 'transfer_create' %}">New transfer</a>
+  </div>
+</div>
+{% if connection_request_count or transfer_request_count %}
+<section class="box actions">
+  {% if connection_request_count %}<a class="button secondary" href="{% url 'connections' %}">{{ connection_request_count }} connection request{{ connection_request_count|pluralize }}</a>{% endif %}
+  {% if transfer_request_count %}<a class="button secondary" href="{% url 'transfer_requests' %}">{{ transfer_request_count }} transfer request{{ transfer_request_count|pluralize }}</a>{% endif %}
+</section>
+{% endif %}
+<section class="summary-grid">
+  <div class="box"><span>Total deposits</span><strong>{% if preference.hide_balances %}Hidden{% else %}{{ summary.deposits }}{% endif %}</strong></div>
+  <div class="box"><span>Total withdrawals</span><strong>{% if preference.hide_balances %}Hidden{% else %}{{ summary.withdrawals }}{% endif %}</strong></div>
+  <div class="box"><span>Net balance</span><strong>{% if preference.hide_balances %}Hidden{% else %}{{ summary.balance }}{% endif %}</strong></div>
+  <div class="box"><span>Active accounts</span><strong>{{ summary.account_count }}</strong></div>
+</section>
+<section class="box">
+  <h2>Recent transactions</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Date</th><th>ID</th><th>Account</th><th>Type</th><th>Narration</th><th>Amount</th></tr></thead>
+      <tbody>
+      {% for entry in recent %}
+        <tr>
+          <td>{{ entry.occurred_at|date:"Y-m-d H:i" }}</td>
+          <td><a href="{% url 'transaction_detail' entry.id %}">{{ entry.public_id }}</a></td>
+          <td>{{ entry.account }}</td>
+          <td>{% if entry.transfer and entry.transfer.is_foreign %}<span class="badge">Inter-user</span>{% elif entry.transfer %}<span class="badge badge-muted">Local transfer</span>{% else %}{{ entry.display_kind }}{% endif %}</td>
+          <td>{{ entry.narration }}</td>
+          <td>{% if preference.hide_balances %}Hidden{% else %}{{ entry.amount }}{% endif %}</td>
+        </tr>
+      {% empty %}<tr><td colspan="6">No transactions yet.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

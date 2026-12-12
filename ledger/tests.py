@@ -1,0 +1,694 @@
+import sqlite3
+import tempfile
+from contextlib import closing
+from decimal import Decimal
+from pathlib import Path
+
+from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
+from django.test import TestCase
+from django.urls import reverse
+
+from .models import (
+    Account,
+    AccountGroup,
+    AccountOwner,
+    Project,
+    ProjectAccount,
+    ProjectEntry,
+    ProjectFunding,
+    Transaction,
+    TransactionAttachment,
+    Transfer,
+    UserConnection,
+)
+from .services import (
+    add_attachment,
+    block_user,
+    create_foreign_transfer,
+    create_project_entry,
+    create_transaction,
+    create_transfer,
+    decide_connection,
+    ensure_user_setup,
+    filtered_transactions,
+    fund_project,
+    ledger_summary,
+    public_accounts_for_connections,
+    respond_to_foreign_transfer,
+    send_connection_request,
+)
+
+
+class LedgerServiceTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user("alice", password="password")
+        self.cash = Account.objects.filter(user=self.user, account_code="CASH").first()
+        if self.cash is None:
+            self.cash = ensure_user_setup(self.user) and Account.objects.get(
+                user=self.user, account_code="CASH"
+            )
+        self.bank = Account.objects.create(
+            user=self.user, account_code="BANK", name="Bank Account"
+        )
+
+    def test_transfer_is_atomic_and_changes_both_accounts(self):
+        transfer = create_transfer(
+            user=self.user,
+            source_account=self.cash,
+            destination_account=self.bank,
+            amount=Decimal("100.25"),
+            fee=Decimal("0.75"),
+            narration="Move funds",
+        )
+
+        self.assertEqual(transfer.transactions.count(), 2)
+        self.assertEqual(self.cash.current_balance, Decimal("-101.00"))
+        self.assertEqual(self.bank.current_balance, Decimal("100.25"))
+        self.assertEqual(transfer.transactions.get(kind="withdrawal").public_id, transfer.public_id)
+
+    def test_proxy_account_is_documentary_and_excluded_from_totals(self):
+        proxy = Account.objects.create(
+            user=self.user,
+            account_code="PROXY",
+            name="Proxy account",
+            account_type=Account.PROXY,
+            opening_deposit=Decimal("20.00"),
+        )
+        proxy_entry = create_transaction(
+            user=self.user,
+            kind=Transaction.WITHDRAWAL,
+            account=proxy,
+            amount=Decimal("5.00"),
+            narration="Proxy payment",
+        )
+        self.client.force_login(self.user)
+        response = self.client.get(reverse("account_create"))
+        summary = ledger_summary(self.user)
+
+        self.assertContains(response, 'value="Proxy"')
+        self.assertEqual(proxy.current_balance, Decimal("15.00"))
+        self.assertEqual(summary["balance"], Decimal("0.00"))
+        self.assertEqual(summary["withdrawals"], Decimal("0"))
+        self.assertTrue(Transaction.objects.filter(id=proxy_entry.id).exists())
+
+    def test_balance_uses_fees_on_both_transaction_types(self):
+        create_transaction(
+            user=self.user,
+            kind=Transaction.DEPOSIT,
+            account=self.cash,
+            amount=200,
+            fee=2,
+            narration="Income",
+        )
+        create_transaction(
+            user=self.user,
+            kind=Transaction.WITHDRAWAL,
+            account=self.cash,
+            amount=50,
+            fee=1,
+            narration="Expense",
+        )
+        self.assertEqual(self.cash.current_balance, Decimal("147.00"))
+
+    def test_attachment_limit_is_per_transaction(self):
+        entry = create_transaction(
+            user=self.user,
+            kind=Transaction.DEPOSIT,
+            account=self.cash,
+            amount=10,
+            narration="Receipt",
+        )
+        preference = ensure_user_setup(self.user)
+        preference.attachment_limit_bytes = 5
+        preference.save()
+
+        add_attachment(
+            user=self.user,
+            transaction_key=entry.public_id,
+            uploaded_file=SimpleUploadedFile("one.txt", b"12345"),
+        )
+        with self.assertRaises(Exception):
+            add_attachment(
+                user=self.user,
+                transaction_key=entry.public_id,
+                uploaded_file=SimpleUploadedFile("two.txt", b"1"),
+            )
+        self.assertEqual(TransactionAttachment.objects.count(), 1)
+
+    def test_group_and_account_forms_validate_with_logged_in_user(self):
+        self.client.force_login(self.user)
+        owner = AccountOwner.objects.create(user=self.user, name="Household")
+
+        group_response = self.client.post(
+            reverse("group_create"), {"owner": owner.id, "name": "Savings"}
+        )
+        self.assertRedirects(group_response, reverse("hierarchy"))
+        group = AccountGroup.objects.get(user=self.user, name="Savings")
+
+        account_response = self.client.post(
+            reverse("account_create"),
+            {
+                "account_code": "SAVE",
+                "name": "Savings account",
+                "account_type": Account.ENTITY,
+                "opening_deposit": "0.00",
+                "opening_withdrawal": "0.00",
+                "owner": owner.id,
+                "group": group.id,
+            },
+        )
+        self.assertRedirects(account_response, reverse("account_list"))
+        self.assertTrue(
+            Account.objects.filter(
+                user=self.user, account_code="SAVE", owner=owner, group=group
+            ).exists()
+        )
+
+    def test_profile_updates_avatar_email_and_password(self):
+        self.client.force_login(self.user)
+        profile_response = self.client.post(
+            reverse("profile_settings"),
+            {
+                "email": "new@example.com",
+                "first_name": "Alice",
+                "last_name": "Ledger",
+                "avatar": SimpleUploadedFile(
+                    "avatar.png", b"\x89PNG\r\n\x1a\nprofile-image", content_type="image/png"
+                ),
+            },
+        )
+        self.assertRedirects(profile_response, reverse("profile_settings"))
+        self.user.refresh_from_db()
+        preference = self.user.ledger_preference
+        self.assertEqual(self.user.email, "new@example.com")
+        self.assertEqual(self.user.get_full_name(), "Alice Ledger")
+        self.assertEqual(bytes(preference.avatar_data), b"\x89PNG\r\n\x1a\nprofile-image")
+
+        avatar_response = self.client.get(reverse("profile_avatar"))
+        self.assertEqual(avatar_response.status_code, 200)
+        self.assertEqual(avatar_response["Content-Type"], "image/png")
+
+        password_response = self.client.post(
+            reverse("password_change"),
+            {
+                "old_password": "password",
+                "new_password1": "A-strong-new-password-123",
+                "new_password2": "A-strong-new-password-123",
+            },
+        )
+        self.assertRedirects(password_response, reverse("profile_settings"))
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password("A-strong-new-password-123"))
+        self.assertEqual(self.client.get(reverse("profile_settings")).status_code, 200)
+
+    def test_profile_pages_require_authentication(self):
+        for url_name in ("profile_settings", "profile_avatar", "password_change"):
+            with self.subTest(url_name=url_name):
+                response = self.client.get(reverse(url_name))
+                self.assertEqual(response.status_code, 302)
+                self.assertIn(reverse("login"), response.url)
+
+    def test_archived_accounts_are_visible_in_archived_and_all_views(self):
+        self.bank.active = False
+        self.bank.save(update_fields=("active",))
+        self.client.force_login(self.user)
+
+        active = self.client.get(reverse("account_list"))
+        archived = self.client.get(reverse("account_list"), {"status": "archived"})
+        all_accounts = self.client.get(reverse("account_list"), {"status": "all"})
+
+        self.assertNotContains(active, self.bank.name)
+        self.assertContains(archived, self.bank.name)
+        self.assertContains(all_accounts, self.bank.name)
+
+    def test_authenticated_pages_render_and_are_user_scoped(self):
+        other_user = get_user_model().objects.create_user("bob", password="password")
+        other_account = Account.objects.create(
+            user=other_user, account_code="SECRET", name="Bob Secret Vault"
+        )
+        self.client.force_login(self.user)
+
+        for url_name in (
+            "dashboard", "account_list", "hierarchy", "transaction_list",
+            "reports", "preferences",
+        ):
+            with self.subTest(url_name=url_name):
+                response = self.client.get(reverse(url_name))
+                self.assertEqual(response.status_code, 200)
+        dashboard = self.client.get(reverse("dashboard"))
+        self.assertContains(dashboard, "Net balance")
+        response = self.client.get(reverse("account_list"))
+        self.assertNotContains(response, other_account.name)
+
+
+class ProjectLedgerTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user("project-owner", password="password")
+        ensure_user_setup(self.user)
+        self.cash = Account.objects.get(user=self.user, account_code="CASH")
+        self.project = Project.objects.create(
+            user=self.user, code="SOLAR", name="Solar installation"
+        )
+        self.vendor = ProjectAccount.objects.create(
+            project=self.project, name="Panel vendor", category=ProjectAccount.VENDOR
+        )
+        self.other_project = Project.objects.create(
+            user=self.user, code="OFFICE", name="Office renovation"
+        )
+        self.other_vendor = ProjectAccount.objects.create(
+            project=self.other_project, name="Office vendor", category=ProjectAccount.VENDOR
+        )
+
+    def test_funding_creates_one_normal_withdrawal_and_project_credit(self):
+        funding = fund_project(
+            project=self.project,
+            source_account=self.cash,
+            amount=Decimal("1000.00"),
+            fee=Decimal("5.00"),
+            narration="Fund solar project",
+        )
+        self.cash.refresh_from_db()
+        self.project.refresh_from_db()
+
+        self.assertEqual(self.cash.current_balance, Decimal("-1005.00"))
+        self.assertEqual(self.project.funded_amount, Decimal("1000.00"))
+        self.assertEqual(self.project.available_balance, Decimal("1000.00"))
+        self.assertEqual(
+            Transaction.objects.filter(project_funding=funding, user=self.user).count(), 1
+        )
+
+    def test_pool_allocates_and_reallocates_inside_project(self):
+        fund_project(
+            project=self.project,
+            source_account=self.cash,
+            amount=Decimal("600.00"),
+            narration="Initial funding",
+        )
+        create_project_entry(
+            project=self.project,
+            source_account=None,
+            destination_account=self.vendor,
+            amount=Decimal("250.00"),
+            narration="Vendor allocation",
+        )
+        installer = ProjectAccount.objects.create(
+            project=self.project,
+            name="Installer",
+            category=ProjectAccount.CONTRACTOR,
+        )
+        create_project_entry(
+            project=self.project,
+            source_account=self.vendor,
+            destination_account=installer,
+            amount=Decimal("50.00"),
+            narration="Move allocation",
+        )
+
+        self.assertEqual(self.project.available_balance, Decimal("350.00"))
+        self.assertEqual(self.vendor.balance, Decimal("200.00"))
+        self.assertEqual(installer.balance, Decimal("50.00"))
+        self.assertEqual(self.cash.current_balance, Decimal("-600.00"))
+
+    def test_insufficient_and_cross_project_entries_are_rejected_atomically(self):
+        fund_project(
+            project=self.project,
+            source_account=self.cash,
+            amount=Decimal("100.00"),
+            narration="Funding",
+        )
+        with self.assertRaises(ValidationError):
+            create_project_entry(
+                project=self.project,
+                source_account=None,
+                destination_account=self.vendor,
+                amount=Decimal("101.00"),
+                narration="Over allocation",
+            )
+        with self.assertRaises(ValidationError):
+            create_project_entry(
+                project=self.project,
+                source_account=None,
+                destination_account=self.other_vendor,
+                amount=Decimal("10.00"),
+                narration="Cross project",
+            )
+        self.assertEqual(ProjectEntry.objects.filter(project=self.project).count(), 0)
+        self.assertEqual(self.project.available_balance, Decimal("100.00"))
+
+    def test_proxy_account_cannot_fund_project(self):
+        proxy = Account.objects.create(
+            user=self.user,
+            account_code="HOLD",
+            name="Proxy holding",
+            account_type=Account.PROXY,
+        )
+        with self.assertRaises(ValidationError):
+            fund_project(
+                project=self.project,
+                source_account=proxy,
+                amount=Decimal("10.00"),
+                narration="Invalid proxy funding",
+            )
+        self.assertFalse(ProjectFunding.objects.filter(project=self.project).exists())
+
+    def test_project_funding_withdrawal_cannot_be_edited_or_deleted(self):
+        funding = fund_project(
+            project=self.project,
+            source_account=self.cash,
+            amount=Decimal("75.00"),
+            narration="Locked project funding",
+        )
+        self.client.force_login(self.user)
+
+        edit_response = self.client.get(
+            reverse("transaction_edit", args=(funding.source_transaction.id,))
+        )
+        delete_response = self.client.post(
+            reverse("transaction_delete", args=(funding.source_transaction.id,))
+        )
+
+        self.assertRedirects(
+            edit_response,
+            reverse("transaction_detail", args=(funding.source_transaction.id,)),
+        )
+        self.assertRedirects(
+            delete_response,
+            reverse("transaction_detail", args=(funding.source_transaction.id,)),
+        )
+        self.assertTrue(Transaction.objects.filter(id=funding.source_transaction.id).exists())
+
+    def test_archived_projects_are_visible_in_archived_and_all_views(self):
+        self.project.active = False
+        self.project.save(update_fields=("active",))
+        self.client.force_login(self.user)
+
+        active = self.client.get(reverse("project_list"))
+        archived = self.client.get(reverse("project_list"), {"status": "archived"})
+        all_projects = self.client.get(reverse("project_list"), {"status": "all"})
+
+        self.assertNotContains(active, self.project.name)
+        self.assertContains(archived, self.project.name)
+        self.assertContains(all_projects, self.project.name)
+
+    def test_project_pages_are_owner_scoped_and_create_workflow(self):
+        self.client.force_login(self.user)
+        create_response = self.client.post(
+            reverse("project_create"),
+            {"code": "ROOF", "name": "Roof", "description": "Repair roof"},
+        )
+        self.assertRedirects(create_response, reverse("project_list"))
+        roof = Project.objects.get(user=self.user, code="ROOF")
+        self.assertEqual(self.client.get(reverse("project_detail", args=(roof.id,))).status_code, 200)
+
+        account_response = self.client.post(
+            reverse("project_account_create", args=(roof.id,)),
+            {"name": "Roof vendor", "category": ProjectAccount.VENDOR},
+        )
+        self.assertRedirects(account_response, reverse("project_detail", args=(roof.id,)))
+
+        other = get_user_model().objects.create_user("other-project-user", password="password")
+        private_project = Project.objects.create(user=other, code="PRIVATE", name="Private")
+        self.assertEqual(
+            self.client.get(reverse("project_detail", args=(private_project.id,))).status_code,
+            404,
+        )
+
+
+class ConnectionTransferTests(TestCase):
+    def setUp(self):
+        self.alice = get_user_model().objects.create_user("alice", password="password")
+        self.bob = get_user_model().objects.create_user("bob", password="password")
+        ensure_user_setup(self.alice)
+        ensure_user_setup(self.bob)
+        self.alice_cash = Account.objects.get(user=self.alice, account_code="CASH")
+        self.bob_cash = Account.objects.get(user=self.bob, account_code="CASH")
+        self.bob_cash.name = "Bob Public Reserve"
+        self.bob_cash.is_public = True
+        self.bob_cash.save(update_fields=("name", "is_public"))
+
+    def connect(self):
+        connection = send_connection_request(requester=self.alice, username="bob")
+        decide_connection(connection=connection, user=self.bob, accept=True)
+        return connection
+
+    def test_public_accounts_are_visible_only_after_connection_acceptance(self):
+        self.assertNotIn(self.bob_cash, public_accounts_for_connections(self.alice))
+        connection = send_connection_request(requester=self.alice, username="bob")
+        self.assertNotIn(self.bob_cash, public_accounts_for_connections(self.alice))
+        decide_connection(connection=connection, user=self.bob, accept=True)
+        self.assertIn(self.bob_cash, public_accounts_for_connections(self.alice))
+
+    def test_blocking_removes_visibility_and_cancels_pending_transfers(self):
+        self.connect()
+        transfer = create_foreign_transfer(
+            user=self.alice,
+            source_account=self.alice_cash,
+            destination_account=self.bob_cash,
+            amount=Decimal("25.00"),
+            narration="Pending payment",
+            idempotency_token="request-1",
+        )
+
+        block_user(user=self.bob, other_user=self.alice)
+        transfer.refresh_from_db()
+
+        self.assertEqual(transfer.status, Transfer.CANCELLED)
+        self.assertNotIn(self.bob_cash, public_accounts_for_connections(self.alice))
+        self.assertFalse(Transaction.objects.filter(transfer=transfer).exists())
+
+    def test_foreign_transfer_is_pending_until_atomic_acceptance(self):
+        self.connect()
+        transfer = create_foreign_transfer(
+            user=self.alice,
+            source_account=self.alice_cash,
+            destination_account=self.bob_cash,
+            amount=Decimal("40.00"),
+            fee=Decimal("1.00"),
+            narration="Shared payment",
+            idempotency_token="request-2",
+        )
+
+        self.assertEqual(transfer.status, Transfer.PENDING)
+        self.assertEqual(Transaction.objects.filter(transfer=transfer).count(), 0)
+        self.assertEqual(self.alice_cash.current_balance, Decimal("0.00"))
+        self.assertEqual(self.bob_cash.current_balance, Decimal("0.00"))
+
+        respond_to_foreign_transfer(transfer=transfer, user=self.bob, accept=True)
+        transfer.refresh_from_db()
+        entries = Transaction.objects.filter(transfer=transfer)
+
+        self.assertEqual(transfer.status, Transfer.ACCEPTED)
+        self.assertEqual(entries.count(), 2)
+        self.assertEqual(entries.get(kind=Transaction.WITHDRAWAL).user, self.alice)
+        self.assertEqual(entries.get(kind=Transaction.DEPOSIT).user, self.bob)
+        self.assertEqual(self.alice_cash.current_balance, Decimal("-41.00"))
+        self.assertEqual(self.bob_cash.current_balance, Decimal("40.00"))
+
+        with self.assertRaises(ValidationError):
+            respond_to_foreign_transfer(transfer=transfer, user=self.bob, accept=True)
+
+    def test_transaction_scopes_segregate_local_and_inter_user_entries(self):
+        self.connect()
+        local = create_transaction(
+            user=self.alice,
+            kind=Transaction.DEPOSIT,
+            account=self.alice_cash,
+            amount=Decimal("5.00"),
+            narration="Local income",
+        )
+        transfer = create_foreign_transfer(
+            user=self.alice,
+            source_account=self.alice_cash,
+            destination_account=self.bob_cash,
+            amount=Decimal("7.00"),
+            narration="Connected payment",
+        )
+        respond_to_foreign_transfer(transfer=transfer, user=self.bob, accept=True)
+
+        all_ids = set(filtered_transactions(self.alice, {}).values_list("id", flat=True))
+        local_ids = set(
+            filtered_transactions(self.alice, {"scope": "local"}).values_list("id", flat=True)
+        )
+        inter_ids = set(
+            filtered_transactions(self.alice, {"scope": "inter_user"}).values_list("id", flat=True)
+        )
+
+        self.assertIn(local.id, all_ids)
+        self.assertIn(local.id, local_ids)
+        self.assertNotIn(local.id, inter_ids)
+        self.assertEqual(len(inter_ids), 1)
+        self.assertTrue(transfer.transactions.filter(id__in=inter_ids).exists())
+
+        self.client.force_login(self.alice)
+        response = self.client.get(reverse("transactions_export"), {"scope": "inter_user"})
+        self.assertContains(response, "Inter-user transfer")
+        self.assertContains(response, "bob")
+        self.assertContains(response, "Bob Public Reserve")
+        self.assertNotContains(response, "Local income")
+        self.assertEqual(
+            filtered_transactions(self.alice, {"scope": "inter_user", "search": "bob"}).count(),
+            1,
+        )
+
+    def test_foreign_transfer_rejection_creates_no_entries(self):
+        self.connect()
+        transfer = create_foreign_transfer(
+            user=self.alice,
+            source_account=self.alice_cash,
+            destination_account=self.bob_cash,
+            amount=Decimal("10.00"),
+            narration="Rejected payment",
+        )
+        respond_to_foreign_transfer(transfer=transfer, user=self.bob, accept=False)
+        transfer.refresh_from_db()
+
+        self.assertEqual(transfer.status, Transfer.REJECTED)
+        self.assertFalse(Transaction.objects.filter(transfer=transfer).exists())
+
+    def test_connection_request_requires_exact_username_and_cannot_duplicate(self):
+        with self.assertRaises(ValidationError):
+            send_connection_request(requester=self.alice, username="bo")
+        first = send_connection_request(requester=self.alice, username="bob")
+        with self.assertRaises(ValidationError):
+            send_connection_request(requester=self.bob, username="alice")
+        self.assertEqual(UserConnection.between(self.alice, self.bob).id, first.id)
+
+    def test_transfer_page_only_lists_public_accounts_from_connections(self):
+        self.client.force_login(self.alice)
+        response = self.client.get(reverse("transfer_create"))
+        self.assertContains(response, 'id="id_foreign_transaction"')
+        self.assertNotContains(response, self.bob_cash.name)
+
+        self.connect()
+        response = self.client.get(reverse("transfer_create"))
+        self.assertContains(response, "bob / CASH - Bob Public Reserve")
+        self.assertContains(response, 'name="idempotency_token"')
+
+    def test_foreign_transfer_form_creates_pending_request(self):
+        self.connect()
+        self.client.force_login(self.alice)
+        response = self.client.post(
+            reverse("transfer_create"),
+            {
+                "foreign_transaction": "on",
+                "source_account": self.alice_cash.id,
+                "foreign_destination": self.bob_cash.id,
+                "amount": "12.50",
+                "fee": "0.00",
+                "label": "general",
+                "narration": "Browser request",
+                "idempotency_token": "browser-request-1",
+            },
+        )
+        self.assertRedirects(response, reverse("transfer_requests"))
+        transfer = Transfer.objects.get(
+            user=self.alice, idempotency_token="browser-request-1"
+        )
+        self.assertEqual(transfer.status, Transfer.PENDING)
+        self.assertFalse(Transaction.objects.filter(transfer=transfer).exists())
+
+    def test_only_recipient_can_decide_foreign_transfer(self):
+        self.connect()
+        transfer = create_foreign_transfer(
+            user=self.alice,
+            source_account=self.alice_cash,
+            destination_account=self.bob_cash,
+            amount=Decimal("8.00"),
+            narration="Permission check",
+        )
+        self.client.force_login(self.alice)
+        response = self.client.post(
+            reverse("transfer_request_decide", args=(transfer.id,)),
+            {"decision": "accept"},
+        )
+        self.assertEqual(response.status_code, 404)
+        transfer.refresh_from_db()
+        self.assertEqual(transfer.status, Transfer.PENDING)
+
+
+class LegacyImportTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user("importer", password="password")
+
+    def test_import_preserves_accounts_transactions_transfers_and_attachments(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        legacy_path = Path(temporary.name) / "legacy.db"
+        transaction_id = "20261212-A1BCDEF2"
+        transfer_id = "20261212-B2CDEFG3"
+        destination_transaction_id = "20261212-C3DEFGH4"
+        with closing(sqlite3.connect(legacy_path)) as source, source:
+            source.executescript("""
+                CREATE TABLE account_owners (id INTEGER PRIMARY KEY, name TEXT, active INTEGER);
+                CREATE TABLE account_groups (id INTEGER PRIMARY KEY, owner_id INTEGER, name TEXT, active INTEGER);
+                CREATE TABLE accounts (
+                    id INTEGER PRIMARY KEY, account_code TEXT, name TEXT, account_type TEXT,
+                    opening_deposit REAL, opening_withdrawal REAL, owner_id INTEGER,
+                    group_id INTEGER, active INTEGER
+                );
+                CREATE TABLE transfers (
+                    transfer_id TEXT, datetime TEXT, amount REAL, fee REAL, label TEXT,
+                    narration TEXT, source_account_id INTEGER, destination_account_id INTEGER
+                );
+                CREATE TABLE deposits (
+                    id INTEGER PRIMARY KEY, transaction_id TEXT, datetime TEXT, amount REAL,
+                    narration TEXT, account_id INTEGER, transfer_id TEXT, fee REAL, label TEXT
+                );
+                CREATE TABLE withdrawals (
+                    id INTEGER PRIMARY KEY, transaction_id TEXT, datetime TEXT, amount REAL,
+                    narration TEXT, account_id INTEGER, transfer_id TEXT, fee REAL, label TEXT
+                );
+                CREATE TABLE transaction_attachments (
+                    id INTEGER PRIMARY KEY, transaction_key TEXT, original_name TEXT,
+                    stored_name TEXT, mime_type TEXT, file_size INTEGER, created_at TEXT,
+                    file_data BLOB
+                );
+                CREATE TABLE app_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT);
+            """)
+            source.execute("INSERT INTO account_owners VALUES (1, 'Household', 1)")
+            source.execute("INSERT INTO account_groups VALUES (1, 1, 'Savings', 1)")
+            source.executemany(
+                "INSERT INTO accounts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (1, "CASH", "Cash Account", "Entity", 0, 0, None, None, 1),
+                    (2, "BANK", "Imported Bank", "Entity", 25, 0, 1, 1, 1),
+                ],
+            )
+            source.execute(
+                "INSERT INTO deposits VALUES (1, ?, '2026-12-12T10:00:00+00:00', 10, 'Imported income', 1, NULL, 0, 'general')",
+                (transaction_id,),
+            )
+            source.execute(
+                "INSERT INTO transfers VALUES (?, '2026-12-12T11:00:00+00:00', 3, 0, 'general', 'Imported transfer', 1, 2)",
+                (transfer_id,),
+            )
+            source.execute(
+                "INSERT INTO withdrawals VALUES (1, ?, '2026-12-12T11:00:00+00:00', -3, 'Imported transfer', 1, ?, 0, 'general')",
+                (transfer_id, transfer_id),
+            )
+            source.execute(
+                "INSERT INTO deposits VALUES (2, ?, '2026-12-12T11:00:00+00:00', 3, 'Imported transfer', 2, ?, 0, 'general')",
+                (destination_transaction_id, transfer_id),
+            )
+            source.execute(
+                "INSERT INTO transaction_attachments VALUES (1, ?, 'receipt.txt', 'receipt.txt', 'text/plain', 5, '2026-12-12T10:01:00+00:00', ?)",
+                (transaction_id, sqlite3.Binary(b"proof")),
+            )
+            source.execute("INSERT INTO app_settings VALUES ('attachment_limit_bytes', '10485760')")
+
+        call_command(
+            "import_legacy_sqlite", str(legacy_path), self.user.username, clear=True
+        )
+
+        imported = Account.objects.get(user=self.user, account_code="BANK")
+        self.assertEqual(imported.name, "Imported Bank")
+        self.assertEqual(imported.owner.name, "Household")
+        self.assertEqual(imported.group.name, "Savings")
+        self.assertEqual(Transaction.objects.filter(user=self.user).count(), 3)
+        self.assertTrue(Transaction.objects.filter(public_id=transaction_id).exists())
+        self.assertTrue(Transaction.objects.filter(transfer__public_id=transfer_id).exists())
+        attachment = TransactionAttachment.objects.get(user=self.user)
+        self.assertEqual(bytes(attachment.file_data), b"proof")
