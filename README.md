@@ -73,9 +73,11 @@ Use these deployment commands on a POSIX/Linux host:
 uv sync --frozen && uv run python manage.py collectstatic --noinput
 
 # Start command
-uv run python manage.py migrate && uv run uvicorn pledger_site.asgi:application --host 0.0.0.0 --port ${PORT:-8000}
+uv run python manage.py migrate && uv run uvicorn pledger_site.asgi:application --interface asgi3 --no-date-header --host 0.0.0.0 --port ${PORT:-8000}
 ```
 
+The explicit ASGI interface avoids Uvicorn's WSGI compatibility adapter, while
+`--no-date-header` avoids malformed generated date headers on Wasmer/WASI.
 Run migrations at startup so the MySQL credentials are available when Django
 connects. For local Windows usage, replace the start command with
 `.venv\Scripts\python.exe manage.py runserver`.
