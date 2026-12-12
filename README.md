@@ -85,6 +85,7 @@ connects. For local Windows usage, replace the start command with
 Use HTTPS and keep `DB_*` values in the hosting platform's secret environment
 settings. They are never read from browser-side code.
 
+
 ## Archived Flet Implementation
 
 The retired Flet source, generated Flutter/Flet build, and original Flet tests are
