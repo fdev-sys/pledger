@@ -9,6 +9,7 @@ import math
 import csv
 import io
 import hashlib
+import mimetypes
 import re
 from contextlib import closing, contextmanager
 from datetime import datetime
@@ -16,6 +17,12 @@ from functools import partial
 from pathlib import Path
 
 DB_PATH = Path(__file__).parent / "accounts.db"
+DEFAULT_ATTACHMENT_LIMIT_BYTES = 10 * 1024 * 1024
+ALLOWED_ATTACHMENT_EXTENSIONS = {
+    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff",
+    ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".txt", ".csv", ".rtf",
+    ".odt", ".ods", ".ppt", ".pptx",
+}
 
 
 # ---------------- DATABASE ----------------
@@ -66,6 +73,69 @@ def initialize_database(path=None):
                 setting_value TEXT NOT NULL
             )
         """)
+
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS account_owners (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1))
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS account_groups (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
+                FOREIGN KEY(owner_id) REFERENCES account_owners(id),
+                UNIQUE(owner_id, name)
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS transaction_attachments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                transaction_key TEXT NOT NULL,
+                original_name TEXT NOT NULL,
+                stored_name TEXT NOT NULL UNIQUE,
+                mime_type TEXT NOT NULL,
+                file_size INTEGER NOT NULL CHECK(file_size >= 0),
+                created_at TEXT NOT NULL,
+                file_data BLOB
+            )
+        """)
+        attachment_columns = {
+            row[1]
+            for row in conn.execute("PRAGMA table_info(transaction_attachments)")
+        }
+        if "file_data" not in attachment_columns:
+            conn.execute("ALTER TABLE transaction_attachments ADD COLUMN file_data BLOB")
+        database_path = Path(path if path is not None else DB_PATH).resolve()
+        database_key = hashlib.sha256(
+            str(database_path).encode("utf-8")
+        ).hexdigest()[:16]
+        legacy_directory = database_path.parent / ".pledger-attachments" / database_key
+        if legacy_directory.is_dir():
+            for attachment_id, stored_name, file_size in conn.execute("""
+                SELECT id, stored_name, file_size
+                FROM transaction_attachments
+                WHERE file_data IS NULL
+            """).fetchall():
+                legacy_path = legacy_directory / stored_name
+                if legacy_path.is_file():
+                    file_data = legacy_path.read_bytes()
+                    conn.execute("""
+                        UPDATE transaction_attachments
+                        SET file_data = ?, file_size = ?
+                        WHERE id = ?
+                    """, (file_data, len(file_data), attachment_id))
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_attachments_transaction_key
+            ON transaction_attachments(transaction_key)
+        """)
+        conn.execute(
+            "INSERT OR IGNORE INTO app_settings (setting_key, setting_value) VALUES (?, ?)",
+            ("attachment_limit_bytes", str(DEFAULT_ATTACHMENT_LIMIT_BYTES)),
+        )
 
         conn.execute("""
             CREATE TABLE IF NOT EXISTS transfers (
@@ -124,6 +194,52 @@ def initialize_database(path=None):
             conn.execute(
                 "ALTER TABLE accounts ADD COLUMN account_type TEXT NOT NULL DEFAULT 'Entity'"
             )
+        if "owner_id" not in account_columns:
+            conn.execute("ALTER TABLE accounts ADD COLUMN owner_id INTEGER")
+        if "group_id" not in account_columns:
+            conn.execute("ALTER TABLE accounts ADD COLUMN group_id INTEGER")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_accounts_owner_id ON accounts(owner_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_accounts_group_id ON accounts(group_id)"
+        )
+        conn.execute("""
+            CREATE TRIGGER IF NOT EXISTS validate_account_group_insert
+            BEFORE INSERT ON accounts
+            WHEN NEW.group_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM account_groups g
+                WHERE g.id = NEW.group_id
+                  AND g.owner_id IS NEW.owner_id
+                  AND g.active = 1
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'Account group must belong to the account owner');
+            END
+        """)
+        conn.execute("""
+            CREATE TRIGGER IF NOT EXISTS validate_account_group_update
+            BEFORE UPDATE OF owner_id, group_id ON accounts
+            WHEN NEW.group_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM account_groups g
+                WHERE g.id = NEW.group_id
+                  AND g.owner_id IS NEW.owner_id
+                  AND g.active = 1
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'Account group must belong to the account owner');
+            END
+        """)
+        conn.execute("""
+            CREATE TRIGGER IF NOT EXISTS prevent_assigned_group_owner_change
+            BEFORE UPDATE OF owner_id ON account_groups
+            WHEN NEW.owner_id IS NOT OLD.owner_id AND EXISTS (
+                SELECT 1 FROM accounts a WHERE a.group_id = OLD.id
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'Reassign accounts before moving a group');
+            END
+        """)
 
         conn.execute("""
             INSERT OR IGNORE INTO accounts
@@ -331,11 +447,21 @@ def get_account(account_id):
         """, (account_id,)).fetchone()
 
 
-def create_account(account_code, name, opening_deposit=0, opening_withdrawal=0, account_type="Entity"):
+def create_account(
+    account_code,
+    name,
+    opening_deposit=0,
+    opening_withdrawal=0,
+    account_type="Entity",
+    owner_id=None,
+    group_id=None,
+):
     if account_type not in ("Entity", "Liability"):
         raise ValueError("Account type must be Entity or Liability")
     account_code = str(account_code or "").strip().upper()
     name = str(name or "").strip()
+    owner_id = int(owner_id) if owner_id not in (None, "") else None
+    group_id = int(group_id) if group_id not in (None, "") else None
     opening_deposit = float(opening_deposit or 0)
     opening_withdrawal = float(opening_withdrawal or 0)
     if not account_code or not name:
@@ -349,15 +475,44 @@ def create_account(account_code, name, opening_deposit=0, opening_withdrawal=0, 
         raise ValueError("Opening balances must be finite and zero or greater")
 
     with get_connection() as conn:
+        if group_id is not None:
+            group = conn.execute(
+                "SELECT owner_id FROM account_groups WHERE id = ? AND active = 1",
+                (group_id,),
+            ).fetchone()
+            if not group:
+                raise ValueError("Choose a valid active account group")
+            if owner_id is None:
+                owner_id = group[0]
+            elif owner_id != group[0]:
+                raise ValueError("The account group does not belong to the selected owner")
+        if owner_id is not None and not conn.execute(
+            "SELECT 1 FROM account_owners WHERE id = ? AND active = 1",
+            (owner_id,),
+        ).fetchone():
+            raise ValueError("Choose a valid active account owner")
         cursor = conn.execute("""
             INSERT INTO accounts
-                (account_code, name, account_type, opening_deposit, opening_withdrawal)
-            VALUES (?, ?, ?, ?, ?)
-        """, (account_code, name, account_type, opening_deposit, opening_withdrawal))
+                (account_code, name, account_type, opening_deposit,
+                 opening_withdrawal, owner_id, group_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (
+            account_code, name, account_type, opening_deposit,
+            opening_withdrawal, owner_id, group_id,
+        ))
         return cursor.lastrowid
 
 
-def update_account(account_id, account_code, name, opening_deposit, opening_withdrawal, account_type="Entity"):
+def update_account(
+    account_id,
+    account_code,
+    name,
+    opening_deposit,
+    opening_withdrawal,
+    account_type="Entity",
+    owner_id=None,
+    group_id=None,
+):
     if account_id == 1:
         account_type = "Entity"
         account_code = "CASH"
@@ -366,6 +521,8 @@ def update_account(account_id, account_code, name, opening_deposit, opening_with
         raise ValueError("Account type must be Entity or Liability")
     account_code = str(account_code or "").strip().upper()
     name = str(name or "").strip()
+    owner_id = int(owner_id) if owner_id not in (None, "") else None
+    group_id = int(group_id) if group_id not in (None, "") else None
     opening_deposit = float(opening_deposit or 0)
     opening_withdrawal = float(opening_withdrawal or 0)
     if not account_code or not name:
@@ -379,10 +536,27 @@ def update_account(account_id, account_code, name, opening_deposit, opening_with
         raise ValueError("Opening balances must be finite and zero or greater")
 
     with get_connection() as conn:
+        if group_id is not None:
+            group = conn.execute(
+                "SELECT owner_id FROM account_groups WHERE id = ? AND active = 1",
+                (group_id,),
+            ).fetchone()
+            if not group:
+                raise ValueError("Choose a valid active account group")
+            if owner_id is None:
+                owner_id = group[0]
+            elif owner_id != group[0]:
+                raise ValueError("The account group does not belong to the selected owner")
+        if owner_id is not None and not conn.execute(
+            "SELECT 1 FROM account_owners WHERE id = ? AND active = 1",
+            (owner_id,),
+        ).fetchone():
+            raise ValueError("Choose a valid active account owner")
         cursor = conn.execute("""
             UPDATE accounts
             SET account_code = ?, name = ?, account_type = ?,
-                opening_deposit = ?, opening_withdrawal = ?
+                opening_deposit = ?, opening_withdrawal = ?,
+                owner_id = ?, group_id = ?
             WHERE id = ? AND active = 1
         """, (
             account_code,
@@ -390,10 +564,141 @@ def update_account(account_id, account_code, name, opening_deposit, opening_with
             account_type,
             opening_deposit,
             opening_withdrawal,
+            owner_id,
+            group_id,
             account_id,
         ))
         if cursor.rowcount == 0:
             raise ValueError("Account not found")
+
+
+def get_account_owners(active_only=True):
+    with get_connection() as conn:
+        where = "WHERE active = 1" if active_only else ""
+        return conn.execute(
+            f"SELECT id, name, active FROM account_owners {where} ORDER BY name"
+        ).fetchall()
+
+
+def create_account_owner(name):
+    name = str(name or "").strip()
+    if not name:
+        raise ValueError("Owner name is required")
+    with get_connection() as conn:
+        return conn.execute(
+            "INSERT INTO account_owners (name) VALUES (?)", (name,)
+        ).lastrowid
+
+
+def update_account_owner(owner_id, name):
+    name = str(name or "").strip()
+    if not name:
+        raise ValueError("Owner name is required")
+    with get_connection() as conn:
+        cursor = conn.execute(
+            "UPDATE account_owners SET name = ? WHERE id = ? AND active = 1",
+            (name, owner_id),
+        )
+        if not cursor.rowcount:
+            raise ValueError("Account owner not found")
+
+
+def get_account_groups(owner_id=None, active_only=True):
+    with get_connection() as conn:
+        clauses = []
+        values = []
+        if owner_id is not None:
+            clauses.append("g.owner_id = ?")
+            values.append(owner_id)
+        if active_only:
+            clauses.append("g.active = 1")
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        return conn.execute(f"""
+            SELECT g.id, g.owner_id, g.name, o.name, g.active
+            FROM account_groups g
+            JOIN account_owners o ON o.id = g.owner_id
+            {where}
+            ORDER BY o.name, g.name
+        """, values).fetchall()
+
+
+def create_account_group(owner_id, name):
+    name = str(name or "").strip()
+    if not owner_id or not name:
+        raise ValueError("Owner and group name are required")
+    with get_connection() as conn:
+        if not conn.execute(
+            "SELECT 1 FROM account_owners WHERE id = ? AND active = 1", (owner_id,)
+        ).fetchone():
+            raise ValueError("Account owner not found")
+        return conn.execute(
+            "INSERT INTO account_groups (owner_id, name) VALUES (?, ?)",
+            (owner_id, name),
+        ).lastrowid
+
+
+def update_account_group(group_id, owner_id, name):
+    name = str(name or "").strip()
+    if not name:
+        raise ValueError("Group name is required")
+    with get_connection() as conn:
+        if not conn.execute(
+            "SELECT 1 FROM account_owners WHERE id = ? AND active = 1", (owner_id,)
+        ).fetchone():
+            raise ValueError("Account owner not found")
+        existing = conn.execute(
+            "SELECT owner_id FROM account_groups WHERE id = ? AND active = 1",
+            (group_id,),
+        ).fetchone()
+        if not existing:
+            raise ValueError("Account group not found")
+        if existing[0] != int(owner_id):
+            assigned = conn.execute(
+                "SELECT COUNT(*) FROM accounts WHERE group_id = ? AND active = 1",
+                (group_id,),
+            ).fetchone()[0]
+            if assigned:
+                raise ValueError("Cannot move a group that already has accounts")
+        cursor = conn.execute(
+            "UPDATE account_groups SET owner_id = ?, name = ? WHERE id = ? AND active = 1",
+            (owner_id, name, group_id),
+        )
+        if not cursor.rowcount:
+            raise ValueError("Account group not found")
+
+
+def archive_account_group(group_id):
+    with get_connection() as conn:
+        assigned = conn.execute(
+            "SELECT COUNT(*) FROM accounts WHERE group_id = ? AND active = 1",
+            (group_id,),
+        ).fetchone()[0]
+        if assigned:
+            raise ValueError("Reassign active accounts before archiving this group")
+        cursor = conn.execute(
+            "UPDATE account_groups SET active = 0 WHERE id = ? AND active = 1",
+            (group_id,),
+        )
+        if not cursor.rowcount:
+            raise ValueError("Account group not found")
+
+
+def get_account_profile(account_id):
+    with get_connection() as conn:
+        return conn.execute("""
+            SELECT a.id, a.account_code, a.name, a.account_type,
+                   a.opening_deposit, a.opening_withdrawal, a.active,
+                   a.owner_id, o.name, a.group_id, g.name
+            FROM accounts a
+            LEFT JOIN account_owners o ON o.id = a.owner_id
+            LEFT JOIN account_groups g ON g.id = a.group_id
+            WHERE a.id = ?
+        """, (account_id,)).fetchone()
+
+
+def account_display_name(account_id):
+    profile = get_account_profile(account_id)
+    return f"{profile[1]} - {profile[2]}" if profile else "Unknown account"
 
 
 def archive_account(account_id):
@@ -616,6 +921,7 @@ def query_transactions(
     limit=100,
     account_type="",
     label="",
+    search="",
 ):
     rows = get_history(account_id)
 
@@ -652,6 +958,42 @@ def query_transactions(
         ]
     if label:
         filtered = [row for row in filtered if row[11] == label]
+    search_term = str(search or "").strip().casefold()
+    if search_term:
+        with get_connection() as conn:
+            accounts_by_id = {
+                row[0]: row[1:]
+                for row in conn.execute("""
+                    SELECT a.id, a.account_code, a.name,
+                           COALESCE(o.name, ''), COALESCE(g.name, '')
+                    FROM accounts a
+                    LEFT JOIN account_owners o ON o.id = a.owner_id
+                    LEFT JOIN account_groups g
+                      ON g.id = a.group_id AND g.owner_id = a.owner_id
+                """).fetchall()
+            }
+            transfers_by_id = {
+                row[0]: row[1:]
+                for row in conn.execute(
+                    "SELECT transfer_id, source_account_id, destination_account_id FROM transfers"
+                ).fetchall()
+            }
+
+        def matches_search(row):
+            values = [row[4], row[8], row[9], row[10], row[11]]
+            if row[0] == "transfer":
+                account_ids = transfers_by_id.get(row[5], ())
+            else:
+                account_ids = (row[12],)
+            for account_id_value in account_ids:
+                values.extend(accounts_by_id.get(account_id_value, ()))
+            return search_term in " ".join(
+                str(value or "") for value in values
+            ).casefold()
+
+        filtered = [row for row in filtered if matches_search(row)]
+    if limit is None:
+        return filtered
     try:
         limit = max(1, int(limit))
     except (TypeError, ValueError):
@@ -754,19 +1096,24 @@ def delete_transaction(table, transaction_id):
 
     with get_connection() as conn:
         row = conn.execute(
-            f"SELECT transfer_id FROM {table} WHERE id = ?",
+            f"SELECT transfer_id, transaction_id FROM {table} WHERE id = ?",
             (transaction_id,),
         ).fetchone()
-        transfer_id = row[0] if row else None
+        if not row:
+            raise ValueError("Transaction not found")
+        transfer_id, public_id = row
+        attachment_key = transfer_id or public_id
+        if attachment_key:
+            conn.execute(
+                "DELETE FROM transaction_attachments WHERE transaction_key = ?",
+                (attachment_key,),
+            )
         if transfer_id:
             conn.execute("DELETE FROM deposits WHERE transfer_id = ?", (transfer_id,))
             conn.execute("DELETE FROM withdrawals WHERE transfer_id = ?", (transfer_id,))
             conn.execute("DELETE FROM transfers WHERE transfer_id = ?", (transfer_id,))
         else:
-            conn.execute(
-                f"DELETE FROM {table} WHERE id = ?",
-                (transaction_id,),
-            )
+            conn.execute(f"DELETE FROM {table} WHERE id = ?", (transaction_id,))
 
 
 def update_transaction(table, transaction_id, amount, narration, fee=0, label="general"):
@@ -1039,32 +1386,263 @@ def export_ledger_csv(destination_path):
     destination_path.write_bytes(create_ledger_csv_bytes())
 
 
+def account_balance_rows():
+    with get_connection() as conn:
+        rows = conn.execute("""
+            SELECT a.id, a.account_code, a.name, a.account_type,
+                   COALESCE(o.name, ''), COALESCE(g.name, ''),
+                   a.opening_deposit, a.opening_withdrawal, a.active,
+                   COALESCE((SELECT SUM(d.amount - d.fee)
+                             FROM deposits d WHERE d.account_id = a.id), 0),
+                   COALESCE((SELECT SUM(ABS(w.amount) + w.fee)
+                             FROM withdrawals w WHERE w.account_id = a.id), 0)
+            FROM accounts a
+            LEFT JOIN account_owners o ON o.id = a.owner_id
+            LEFT JOIN account_groups g
+              ON g.id = a.group_id AND g.owner_id = a.owner_id
+            ORDER BY a.account_code
+        """).fetchall()
+    results = []
+    for row in rows:
+        opening_balance = float(row[6]) - float(row[7])
+        current_balance = calculate_account_balance(
+            row[6], row[7], row[9], row[10], row[3]
+        )
+        results.append({
+            "account_id": row[0],
+            "account_number": row[1],
+            "account_name": row[2],
+            "account_type": row[3],
+            "owner": row[4],
+            "group": row[5],
+            "opening_balance": opening_balance,
+            "total_deposits": float(row[9]),
+            "total_withdrawals": float(row[10]),
+            "current_balance": current_balance,
+            "active": bool(row[8]),
+        })
+    return results
+
+
+def create_account_balances_csv_bytes():
+    content = io.StringIO(newline="")
+    writer = csv.writer(content)
+    writer.writerow((
+        "Account number", "Account name", "Account type", "Account owner",
+        "Account group", "Opening balance", "Total deposits",
+        "Total withdrawals", "Current balance", "Status",
+    ))
+    for row in account_balance_rows():
+        writer.writerow((
+            row["account_number"], row["account_name"], row["account_type"],
+            row["owner"], row["group"], f'{row["opening_balance"]:.2f}',
+            f'{row["total_deposits"]:.2f}', f'{row["total_withdrawals"]:.2f}',
+            f'{row["current_balance"]:.2f}',
+            "Active" if row["active"] else "Archived",
+        ))
+    return content.getvalue().encode("utf-8-sig")
+
+
+def _account_export_fields(account_id):
+    profile = get_account_profile(account_id)
+    if not profile:
+        return ("Unknown account", "", "", "")
+    return (
+        profile[2], profile[1], profile[8] or "", profile[10] or ""
+    )
+
+
+def create_transactions_csv_bytes(transactions=None):
+    if transactions is None:
+        transactions = get_history()
+    content = io.StringIO(newline="")
+    writer = csv.writer(content)
+    writer.writerow((
+        "Transaction ID", "Date and time", "Transaction type", "Amount",
+        "Fee", "Narration", "Label", "Account", "Account number",
+        "Account owner", "Account group", "Transfer ID", "Database record ID",
+    ))
+    with get_connection() as conn:
+        for row in transactions:
+            if row[0] == "transfer":
+                transfer = conn.execute("""
+                    SELECT source_account_id, destination_account_id
+                    FROM transfers WHERE transfer_id = ?
+                """, (row[5],)).fetchone()
+                if transfer:
+                    source_fields = _account_export_fields(transfer[0])
+                    destination_fields = _account_export_fields(transfer[1])
+                    account_name = f"{source_fields[0]} to {destination_fields[0]}"
+                    account_number = f"{source_fields[1]} to {destination_fields[1]}"
+                    owner = f"{source_fields[2]} / {destination_fields[2]}".strip(" /")
+                    group = f"{source_fields[3]} / {destination_fields[3]}".strip(" /")
+                else:
+                    account_name = account_number = owner = group = ""
+                transaction_type = "Transfer"
+            else:
+                account_name, account_number, owner, group = _account_export_fields(row[12])
+                transaction_type = "Deposit" if row[0] == "deposit" else "Withdrawal"
+            writer.writerow((
+                row[8], row[1], transaction_type, f"{row[2]:.2f}",
+                f"{row[3]:.2f}", row[4], row[11], account_name,
+                account_number, owner, group, row[5] or "", row[6],
+            ))
+    return content.getvalue().encode("utf-8-sig")
+
+
+def search_accounts(search=""):
+    term = f"%{str(search or '').strip().casefold()}%"
+    with get_connection() as conn:
+        return conn.execute("""
+            SELECT a.id, a.account_code, a.name, a.account_type,
+                   COALESCE(o.name, ''), COALESCE(g.name, ''), a.active,
+                   a.owner_id, a.group_id
+            FROM accounts a
+            LEFT JOIN account_owners o ON o.id = a.owner_id
+            LEFT JOIN account_groups g
+              ON g.id = a.group_id AND g.owner_id = a.owner_id
+            WHERE a.active = 1
+              AND (a.account_code LIKE ? COLLATE NOCASE
+                   OR a.name LIKE ? COLLATE NOCASE
+                   OR COALESCE(o.name, '') LIKE ? COLLATE NOCASE
+                   OR COALESCE(g.name, '') LIKE ? COLLATE NOCASE)
+            ORDER BY o.name, g.name, a.account_code
+        """, (term, term, term, term)).fetchall()
+
+
+def get_attachment_limit_bytes():
+    raw = get_app_setting("attachment_limit_bytes", str(DEFAULT_ATTACHMENT_LIMIT_BYTES))
+    try:
+        limit = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_ATTACHMENT_LIMIT_BYTES
+    return limit if limit > 0 else DEFAULT_ATTACHMENT_LIMIT_BYTES
+
+
+def set_attachment_limit_mb(megabytes):
+    try:
+        value = float(megabytes)
+    except (TypeError, ValueError):
+        raise ValueError("Enter a valid attachment limit in MB")
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("Attachment limit must be greater than zero")
+    limit_bytes = int(value * 1024 * 1024)
+    if limit_bytes < 1:
+        raise ValueError("Attachment limit is too small")
+    set_app_setting("attachment_limit_bytes", limit_bytes)
+    return limit_bytes
+
+
+def _safe_original_filename(filename):
+    name = Path(str(filename or "")).name.strip()
+    name = re.sub(r"[\x00-\x1f<>:\"/\\|?*]", "_", name)
+    name = name.strip(" ._")
+    if not name:
+        raise ValueError("Attachment name is required")
+    if Path(name).suffix.lower() not in ALLOWED_ATTACHMENT_EXTENSIONS:
+        raise ValueError("This file type is not allowed")
+    return name
+
+
+def get_transaction_attachments(transaction_key):
+    with get_connection() as conn:
+        return conn.execute("""
+            SELECT id, transaction_key, original_name, stored_name,
+                   mime_type, file_size, created_at
+            FROM transaction_attachments
+            WHERE transaction_key = ?
+            ORDER BY created_at, id
+        """, (str(transaction_key),)).fetchall()
+
+
+def attachment_usage(transaction_key):
+    attachments = get_transaction_attachments(transaction_key)
+    used = sum(row[5] for row in attachments)
+    limit = get_attachment_limit_bytes()
+    return used, max(0, limit - used), limit
+
+
+def add_transaction_attachment(transaction_key, original_name, file_bytes, mime_type=""):
+    transaction_key = str(transaction_key or "").strip()
+    if not transaction_key:
+        raise ValueError("A transaction is required")
+    if not isinstance(file_bytes, (bytes, bytearray)) or not file_bytes:
+        raise ValueError("The attachment is empty")
+    original_name = _safe_original_filename(original_name)
+    data = bytes(file_bytes)
+    used, remaining, limit = attachment_usage(transaction_key)
+    if len(data) > remaining:
+        raise ValueError(
+            f"Attachment limit exceeded. {len(data) / 1024 / 1024:.2f} MB selected, "
+            f"but only {remaining / 1024 / 1024:.2f} MB remains of "
+            f"the {limit / 1024 / 1024:.2f} MB transaction limit."
+        )
+    suffix = Path(original_name).suffix.lower()
+    stored_name = f"{secrets.token_hex(16)}{suffix}"
+    resolved_mime = mime_type or mimetypes.guess_type(original_name)[0] or "application/octet-stream"
+    with get_connection() as conn:
+        cursor = conn.execute("""
+            INSERT INTO transaction_attachments
+                (transaction_key, original_name, stored_name,
+                 mime_type, file_size, created_at, file_data)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (
+            transaction_key, original_name, stored_name, resolved_mime,
+            len(data), datetime.now().astimezone().isoformat(timespec="seconds"),
+            sqlite3.Binary(data),
+        ))
+        return cursor.lastrowid
+
+
+def read_transaction_attachment(attachment_id):
+    with get_connection() as conn:
+        row = conn.execute("""
+            SELECT file_data, original_name, mime_type
+            FROM transaction_attachments WHERE id = ?
+        """, (attachment_id,)).fetchone()
+    if not row:
+        raise ValueError("Attachment not found")
+    if row[0] is None:
+        raise FileNotFoundError(f"Attachment data is unavailable: {row[1]}")
+    return bytes(row[0]), row[1], row[2]
+
+
+def remove_transaction_attachment(attachment_id):
+    with get_connection() as conn:
+        cursor = conn.execute(
+            "DELETE FROM transaction_attachments WHERE id = ?",
+            (attachment_id,),
+        )
+        if cursor.rowcount == 0:
+            raise ValueError("Attachment not found")
+
+
 # ---------------- APPLICATION ----------------
 global light_palette, dark_palette
 
 light_palette = {
         "blue": "#426FC2",
-        "blue_light": "#D0E2FF",
-        "canvas": "#F4F4F4",
+        "blue_light": "#EFF3FA",
+        "canvas": "#F8F9FB",
         "white": "#FFFFFF",
-        "ink": "#161616",
-        "muted": "#525252",
-        "line": "#E0E0E0",
-        "transaction_card": "#F4F7FC",
-        "transaction_border": "#C6D1E0",
+        "ink": "#111827",
+        "muted": "#475467",
+        "line": "#E4E7EC",
+        "transaction_card": "#FCFCFD",
+        "transaction_border": "#E4E7EC",
         "positive": "#198038",
         "negative": "#DA1E28",
     }
 dark_palette = {
         "blue": "#426FC2",
-        "blue_light": "#393939",
-        "canvas": "#161616",
-        "white": "#262626",
-        "ink": "#F4F4F4",
-        "muted": "#C6C6C6",
-        "line": "#525252",
-        "transaction_card": "#343C49",
-        "transaction_border": "#69788E",
+        "blue_light": "#2A2F38",
+        "canvas": "#111315",
+        "white": "#1C1F23",
+        "ink": "#F4F4F5",
+        "muted": "#B4B4BC",
+        "line": "#35383D",
+        "transaction_card": "#202328",
+        "transaction_border": "#3A3D43",
         "positive": "#42BE65",
         "negative": "#FA4D56",
     }
@@ -1175,7 +1753,7 @@ def main(page: ft.Page, startup_database=None):
     page.title = "Pledger"
     page.window.width = 1050
     page.window.height = 750
-    page.padding = 8
+    page.padding = 0
     page.bgcolor = palette["canvas"]
     page.theme_mode = (
         ft.ThemeMode.DARK
@@ -1186,7 +1764,13 @@ def main(page: ft.Page, startup_database=None):
     file_picker = ft.FilePicker()
     page.services.append(file_picker)
 
-    view_state = {"value": "dashboard", "limit": 10, "account_id": 1}
+    view_state = {
+        "value": "dashboard",
+        "limit": 10,
+        "account_id": 1,
+        "transaction_results": [],
+        "desktop": True,
+    }
     privacy_state = {
         "value": get_app_setting("hide_balances", "1") == "1",
     }
@@ -1233,7 +1817,7 @@ def main(page: ft.Page, startup_database=None):
 
     def item_card_shape():
         return ft.RoundedRectangleBorder(
-            radius=6,
+            radius=8,
             side=ft.BorderSide(color=palette["transaction_border"], width=1),
         )
 
@@ -1263,6 +1847,14 @@ def main(page: ft.Page, startup_database=None):
 
     # ---------------- TRANSACTION HISTORY ----------------
 
+    transaction_search_input = ft.TextField(
+        label="Search transactions",
+        hint_text="Description, ID, account or label",
+        col={"xs": 12, "sm": 12},
+        dense=True,
+        bgcolor=palette["white"],
+        border=field_border,
+    )
     transaction_start_input = ft.TextField(
         label="Start date/time",
         hint_text="YYYY-MM-DD or ISO datetime",
@@ -1340,32 +1932,187 @@ def main(page: ft.Page, startup_database=None):
             tid, table, transaction_id, source_name, destination_name,
             transaction_label, account_id, source_type, destination_type,
         ) = transaction
+        transaction_key = transfer_id or transaction_id
         date_display = datetime.fromisoformat(timestamp).astimezone().strftime(
             "%d %b %Y, %I:%M %p"
         )
-        details = [
-            ft.Text(f"Description: {narration}"),
-            ft.Text(f"Date: {date_display}"),
-            ft.Text(f"ID: {transaction_id}"),
-            ft.Text(f"Label: {transaction_label}"),
-            ft.Text(f"Amount: {masked(amount)}"),
-            ft.Text(f"Fee: {masked(fee)}"),
-        ]
+
+        account_ids = []
         if transaction_type == "transfer":
-            details.extend([
-                ft.Text(f"Transfer ID: {transfer_id}"),
-                ft.Text(f"From: {source_name} ({source_type}) - {transaction_type_name('withdrawal', source_type)}"),
-                ft.Text(f"To: {destination_name} ({destination_type}) - {transaction_type_name('deposit', destination_type)}"),
+            with get_connection() as conn:
+                transfer = conn.execute("""
+                    SELECT source_account_id, destination_account_id
+                    FROM transfers WHERE transfer_id = ?
+                """, (transfer_id,)).fetchone()
+            if transfer:
+                account_ids = list(transfer)
+        elif account_id is not None:
+            account_ids = [account_id]
+
+        account_sections = []
+        balance_sections = []
+        for index, current_account_id in enumerate(account_ids):
+            profile = get_account_profile(current_account_id)
+            if not profile:
+                continue
+            role = "Account"
+            if transaction_type == "transfer":
+                role = "From account" if index == 0 else "To account"
+            account_sections.extend([
+                ft.Text(f"{role}: {profile[1]} - {profile[2]}", weight=ft.FontWeight.BOLD),
+                ft.Text(f"Owner: {profile[8] or 'Unassigned'}"),
+                ft.Text(f"Group: {profile[10] or 'Unassigned'}"),
+                ft.Text(f"Type: {profile[3]}"),
             ])
-        else:
-            details.extend([
-                ft.Text(f"Account: {source_name} ({source_type})"),
-                ft.Text(f"Action: {transaction_type_name(transaction_type, source_type)}"),
-            ])
+            current_balance = get_summary(current_account_id)[2]
+            balance_sections.append(ft.Text(
+                f"Current balance for {profile[1]}: {masked(current_balance)}"
+            ))
+
+        async def add_attachments_clicked(e):
+            try:
+                selected = await file_picker.pick_files(
+                    dialog_title="Attach supporting files",
+                    file_type=ft.FilePickerFileType.CUSTOM,
+                    allowed_extensions=[ext.lstrip(".") for ext in sorted(ALLOWED_ATTACHMENT_EXTENSIONS)],
+                    allow_multiple=True,
+                    with_data=True,
+                )
+                if not selected:
+                    return
+                for selected_file in selected:
+                    data = selected_file.bytes
+                    if data is None and selected_file.path:
+                        data = Path(selected_file.path).read_bytes()
+                    if data is None:
+                        raise ValueError(f"Could not read {selected_file.name}")
+                    add_transaction_attachment(
+                        transaction_key, selected_file.name, data
+                    )
+                show_transaction_details(transaction)
+            except Exception as ex:
+                page.show_dialog(ft.AlertDialog(
+                    title=ft.Text("Could not attach file"),
+                    content=ft.Text(str(ex)),
+                ))
+
+        async def download_attachment(e, attachment_id):
+            try:
+                data, filename, _ = read_transaction_attachment(attachment_id)
+                destination = await file_picker.save_file(
+                    dialog_title="Download attachment",
+                    file_name=filename,
+                    file_type=ft.FilePickerFileType.ANY,
+                    src_bytes=data,
+                )
+                if destination is None and not page.web:
+                    return
+                page.show_dialog(ft.AlertDialog(
+                    title=ft.Text("Attachment downloaded"),
+                    content=ft.Text(destination or "The attachment download has started."),
+                ))
+            except Exception as ex:
+                page.show_dialog(ft.AlertDialog(
+                    title=ft.Text("Download failed"),
+                    content=ft.Text(str(ex)),
+                ))
+
+        def remove_attachment(e, attachment_id):
+            try:
+                remove_transaction_attachment(attachment_id)
+                show_transaction_details(transaction)
+            except Exception as ex:
+                page.show_dialog(ft.AlertDialog(
+                    title=ft.Text("Could not remove attachment"),
+                    content=ft.Text(str(ex)),
+                ))
+
+        attachment_controls = []
+        attachments = get_transaction_attachments(transaction_key)
+        for attachment in attachments:
+            attachment_id, _, filename, _, mime_type, file_size, _ = attachment
+            file_controls = [
+                ft.Text(filename, weight=ft.FontWeight.BOLD, selectable=True),
+                ft.Text(
+                    f"{mime_type} | {file_size / 1024:.1f} KB",
+                    size=11,
+                    color=palette["muted"],
+                ),
+            ]
+            if mime_type.startswith("image/"):
+                try:
+                    preview_bytes = read_transaction_attachment(attachment_id)[0]
+                    file_controls.append(ft.Image(
+                        src=preview_bytes,
+                        height=180,
+                        fit=ft.BoxFit.CONTAIN,
+                    ))
+                except (OSError, ValueError):
+                    file_controls.append(ft.Text("Preview unavailable", color=palette["muted"]))
+            file_controls.append(
+                ft.Row([
+                    ft.OutlinedButton(
+                        "Download",
+                        icon=ft.Icons.DOWNLOAD,
+                        on_click=partial(download_attachment, attachment_id=attachment_id),
+                    ),
+                    ft.IconButton(
+                        icon=ft.Icons.DELETE_OUTLINE,
+                        icon_color=palette["negative"],
+                        tooltip="Remove attachment",
+                        on_click=lambda e, aid=attachment_id: remove_attachment(e, aid),
+                    ),
+                    ], wrap=True))
+            attachment_controls.append(ft.Container(
+                padding=8,
+                border=ft.Border.all(1, palette["line"]),
+                content=ft.Column(file_controls, spacing=5),
+            ))
+
+        used, remaining, limit = attachment_usage(transaction_key)
+        attachment_controls.insert(0, ft.Text(
+            f"Used {used / 1024 / 1024:.2f} MB of "
+            f"{limit / 1024 / 1024:.2f} MB; {remaining / 1024 / 1024:.2f} MB remaining.",
+            color=palette["muted"],
+        ))
+        if not attachments:
+            attachment_controls.append(ft.Text("No attachments yet.", color=palette["muted"]))
+
+        direction = "Transfer" if transaction_type == "transfer" else transaction_type_name(
+            transaction_type, source_type
+        )
+        sections = [
+            ft.Text("Basic information", weight=ft.FontWeight.BOLD, size=16),
+            ft.Text(f"Description: {narration}"),
+            ft.Text(f"Transaction ID: {transaction_id}"),
+            ft.Text(f"Date and time: {date_display}"),
+            ft.Text(f"Direction: {direction}"),
+            ft.Text(f"Label: {transaction_label}"),
+            ft.Divider(color=palette["line"]),
+            ft.Text("Account information", weight=ft.FontWeight.BOLD, size=16),
+            *account_sections,
+            ft.Divider(color=palette["line"]),
+            ft.Text("Financial information", weight=ft.FontWeight.BOLD, size=16),
+            ft.Text(f"Transaction amount: {masked(amount)}"),
+            ft.Text(f"Fee: {masked(fee)}"),
+            *balance_sections,
+            ft.Divider(color=palette["line"]),
+            ft.Text("Attachments", weight=ft.FontWeight.BOLD, size=16),
+            ft.OutlinedButton(
+                "Add attachments",
+                icon=ft.Icons.ATTACH_FILE,
+                on_click=add_attachments_clicked,
+            ),
+            *attachment_controls,
+        ]
         page.show_dialog(ft.AlertDialog(
+            modal=True,
             title=ft.Text("Transaction details"),
             scrollable=True,
-            content=ft.Container(width=420, content=ft.Column(details, tight=True, spacing=8)),
+            content=ft.Container(
+                width=560,
+                content=ft.Column(sections, tight=True, spacing=8),
+            ),
             actions=[ft.TextButton("Close", on_click=lambda e: page.pop_dialog())],
         ))
 
@@ -1405,6 +2152,25 @@ def main(page: ft.Page, startup_database=None):
             date_display = datetime.fromisoformat(timestamp).astimezone().strftime(
                 "%d %b %Y, %I:%M %p"
             )
+            source_label = f"{source_name}"
+            destination_label = f"{destination_name}" if destination_name else ""
+            if transaction_type == "transfer":
+                with get_connection() as conn:
+                    account_pair = conn.execute("""
+                        SELECT source_account_id, destination_account_id
+                        FROM transfers WHERE transfer_id = ?
+                    """, (transfer_id,)).fetchone()
+                if account_pair:
+                    source_profile = get_account_profile(account_pair[0])
+                    destination_profile = get_account_profile(account_pair[1])
+                    if source_profile:
+                        source_label = f"{source_profile[1]} - {source_name}"
+                    if destination_profile:
+                        destination_label = f"{destination_profile[1]} - {destination_name}"
+            else:
+                account_profile = get_account_profile(account_id)
+                if account_profile:
+                    source_label = f"{account_profile[1]} - {source_name}"
             is_deposit = transaction_type == "deposit"
             amount_text = "••••••" if privacy_state["value"] else (
                 f"{'+' if is_deposit else ''}{money(amount)}"
@@ -1438,7 +2204,7 @@ def main(page: ft.Page, startup_database=None):
                             ft.Divider(color=palette["line"]),
                             ft.Row([
                                 ft.Column([
-                                    ft.Text(source_name, weight=ft.FontWeight.BOLD),
+                                    ft.Text(source_label, weight=ft.FontWeight.BOLD),
                                     ft.Text(transaction_type_name("withdrawal", source_type), size=11, color=palette["card_negative"]),
                                     ft.Text(
                                         "••••••" if privacy_state["value"] else money(amount),
@@ -1448,7 +2214,7 @@ def main(page: ft.Page, startup_database=None):
                                 ], expand=True),
                                 ft.Icon(ft.Icons.ARROW_FORWARD, color=palette["muted"]),
                                 ft.Column([
-                                    ft.Text(destination_name, weight=ft.FontWeight.BOLD),
+                                    ft.Text(destination_label, weight=ft.FontWeight.BOLD),
                                     ft.Text(transaction_type_name("deposit", destination_type), size=11, color=palette["card_positive"]),
                                     ft.Text(
                                         "••••••" if privacy_state["value"] else money(amount),
@@ -1495,6 +2261,11 @@ def main(page: ft.Page, startup_database=None):
                                 ft.Text(narration, weight=ft.FontWeight.BOLD),
                                 ft.Text(
                                     f"{transaction_type_name(transaction_type, source_type)} - {source_name}",
+                                    size=11,
+                                    color=palette["muted"],
+                                ),
+                                ft.Text(
+                                    f"Account: {source_label}",
                                     size=11,
                                     color=palette["muted"],
                                 ),
@@ -1583,7 +2354,9 @@ def main(page: ft.Page, startup_database=None):
                 transaction_limit_input.value,
                 "" if transaction_type_dropdown.value == "all" else (transaction_type_dropdown.value or ""),
                 "" if transaction_label_dropdown.value == "all" else (transaction_label_dropdown.value or ""),
+                transaction_search_input.value or "",
             )
+            view_state["transaction_results"] = results
             transaction_query_list.controls.clear()
             render_transaction_rows(results, transaction_query_list)
             transaction_status.value = f"{len(results)} transaction result(s)"
@@ -1831,13 +2604,59 @@ def main(page: ft.Page, startup_database=None):
         on_click=apply_transaction_query,
     )
 
+    async def export_transactions_clicked(e):
+        try:
+            account_value = transaction_account_dropdown.value or "all"
+            account_id = None if account_value == "all" else int(account_value)
+            start_value = str(transaction_start_input.value or "").strip()
+            end_value = str(transaction_end_input.value or "").strip()
+            if start_value and "T" not in start_value:
+                start_value = f"{start_value}T00:00:00"
+            if end_value and "T" not in end_value:
+                end_value = f"{end_value}T23:59:59"
+            rows = query_transactions(
+                start_value, end_value, account_id, None,
+                "" if transaction_type_dropdown.value == "all" else transaction_type_dropdown.value or "",
+                "" if transaction_label_dropdown.value == "all" else transaction_label_dropdown.value or "",
+                transaction_search_input.value or "",
+            )
+            csv_bytes = create_transactions_csv_bytes(rows)
+            export_date = datetime.now().astimezone().strftime("%Y-%m-%d")
+            destination = await file_picker.save_file(
+                dialog_title="Export filtered transactions",
+                file_name=f"pledger-transactions-{export_date}.csv",
+                file_type=ft.FilePickerFileType.CUSTOM,
+                allowed_extensions=["csv"],
+                src_bytes=csv_bytes,
+            )
+            if destination is None and not page.web:
+                return
+            page.show_dialog(ft.AlertDialog(
+                title=ft.Text("Transactions exported"),
+                content=ft.Text(
+                    f"Exported {len(rows)} matching transaction(s) to "
+                    f"{destination or 'your downloads'}."
+                ),
+            ))
+        except Exception as ex:
+            page.show_dialog(ft.AlertDialog(
+                title=ft.Text("Transaction export failed"),
+                content=ft.Text(str(ex)),
+            ))
+
+    transaction_export_button = ft.OutlinedButton(
+        "Export CSV",
+        icon=ft.Icons.DOWNLOAD,
+        on_click=export_transactions_clicked,
+    )
+
     transactions_card = ft.Card(
         visible=False,
         expand=True,
         bgcolor=palette["white"],
         elevation=0,
         variant=ft.CardVariant.OUTLINED,
-        shape=ft.RoundedRectangleBorder(radius=0),
+        shape=ft.RoundedRectangleBorder(radius=8),
         content=ft.Container(
             expand=True,
             padding=12,
@@ -1846,6 +2665,7 @@ def main(page: ft.Page, startup_database=None):
                     ft.Text("Transactions", size=18, weight=ft.FontWeight.BOLD),
                     ft.ResponsiveRow(
                         [
+                            transaction_search_input,
                             transaction_start_input,
                             transaction_end_input,
                         ],
@@ -1863,7 +2683,7 @@ def main(page: ft.Page, startup_database=None):
                         vertical_alignment=ft.CrossAxisAlignment.START,
                     ),
                     ft.Row(
-                        [transaction_status, ft.Container(width=0), transaction_search_button],
+                        [transaction_status, transaction_export_button, transaction_search_button],
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     ),
@@ -1886,6 +2706,14 @@ def main(page: ft.Page, startup_database=None):
 
     # ---------------- CHART OF ACCOUNTS ----------------
 
+    account_search_input = ft.TextField(
+        label="Search accounts",
+        hint_text="Name, number, owner or group",
+        dense=True,
+        bgcolor=palette["white"],
+        border=field_border,
+        width=280,
+    )
     account_list = ft.Column(spacing=5, scroll=ft.ScrollMode.AUTO, expand=True)
 
     def configure_opening_labels(account_type_field, deposit_field, withdrawal_field):
@@ -1898,6 +2726,40 @@ def main(page: ft.Page, startup_database=None):
 
         account_type_field.on_change = update_opening_labels
         update_opening_labels()
+
+    def ownership_fields(selected_owner=None, selected_group=None):
+        owners = get_account_owners()
+        owner_field = ft.Dropdown(
+            label="Account owner",
+            value=str(selected_owner or ""),
+            options=[ft.DropdownOption(key="", text="Unassigned")]
+            + [ft.DropdownOption(key=str(owner_id), text=name)
+               for owner_id, name, _ in owners],
+            border_radius=0,
+        )
+        group_field = ft.Dropdown(
+            label="Account group",
+            value=str(selected_group or ""),
+            border_radius=0,
+        )
+
+        def update_groups(e=None):
+            owner_value = owner_field.value or ""
+            group_field.options = [ft.DropdownOption(key="", text="No group")]
+            if owner_value:
+                group_field.options.extend(
+                    ft.DropdownOption(key=str(group_id), text=name)
+                    for group_id, _, name, _, _ in get_account_groups(int(owner_value))
+                )
+            valid_keys = {option.key for option in group_field.options}
+            if group_field.value not in valid_keys:
+                group_field.value = ""
+            if e is not None:
+                page.update()
+
+        owner_field.on_change = update_groups
+        update_groups()
+        return owner_field, group_field
 
     def open_create_account_dialog(e=None):
         code_field = ft.TextField(
@@ -1944,6 +2806,7 @@ def main(page: ft.Page, startup_database=None):
         configure_opening_labels(
             account_type_field, opening_deposit_field, opening_withdrawal_field
         )
+        owner_field, group_field = ownership_fields()
 
         def cancel_create(e):
             page.pop_dialog()
@@ -1956,6 +2819,8 @@ def main(page: ft.Page, startup_database=None):
                     opening_deposit_field.value,
                     opening_withdrawal_field.value,
                     account_type_field.value or "Entity",
+                    owner_field.value or None,
+                    group_field.value or None,
                 )
                 page.pop_dialog()
                 refresh_accounts()
@@ -1983,6 +2848,8 @@ def main(page: ft.Page, startup_database=None):
                         name_field,
                         opening_deposit_field,
                         opening_withdrawal_field,
+                        owner_field,
+                        group_field,
                     ],
                     spacing=8,
                     tight=True,
@@ -2046,6 +2913,8 @@ def main(page: ft.Page, startup_database=None):
         configure_opening_labels(
             account_type_field, opening_deposit_field, opening_withdrawal_field
         )
+        profile = get_account_profile(account_id)
+        owner_field, group_field = ownership_fields(profile[7], profile[9])
 
         def cancel_config(e):
             page.pop_dialog()
@@ -2075,6 +2944,8 @@ def main(page: ft.Page, startup_database=None):
                     opening_deposit_field.value,
                     opening_withdrawal_field.value,
                     account_type_field.value or "Entity",
+                    owner_field.value or None,
+                    group_field.value or None,
                 )
                 page.pop_dialog()
                 refresh_accounts()
@@ -2102,6 +2973,8 @@ def main(page: ft.Page, startup_database=None):
                         name_field,
                         opening_deposit_field,
                         opening_withdrawal_field,
+                        owner_field,
+                        group_field,
                     ],
                     spacing=8,
                     tight=True,
@@ -2118,10 +2991,151 @@ def main(page: ft.Page, startup_database=None):
             ],
         ))
 
-    def refresh_accounts():
+    def open_owner_dialog(owner_id=None):
+        existing = next(
+            (row for row in get_account_owners(False) if row[0] == owner_id), None
+        )
+        name_field = ft.TextField(
+            label="Owner name",
+            value=existing[1] if existing else "",
+            border_radius=0,
+        )
+
+        def save_owner(e):
+            try:
+                if existing:
+                    update_account_owner(owner_id, name_field.value)
+                else:
+                    create_account_owner(name_field.value)
+                page.pop_dialog()
+                refresh_accounts()
+            except (ValueError, sqlite3.IntegrityError) as ex:
+                page.show_dialog(ft.AlertDialog(
+                    title=ft.Text("Could not save owner"),
+                    content=ft.Text(str(ex)),
+                ))
+
+        page.show_dialog(ft.AlertDialog(
+            modal=True,
+            title=ft.Text("Edit owner" if existing else "Create owner"),
+            content=ft.Container(width=420, content=name_field),
+            actions=[
+                ft.TextButton("Cancel", on_click=lambda e: page.pop_dialog()),
+                ft.FilledButton("Save", on_click=save_owner),
+            ],
+        ))
+
+    def open_group_dialog(group_id=None):
+        owners = get_account_owners()
+        groups = get_account_groups(active_only=False)
+        existing = next((row for row in groups if row[0] == group_id), None)
+        owner_field = ft.Dropdown(
+            label="Account owner",
+            value=str(existing[1]) if existing else (str(owners[0][0]) if owners else ""),
+            options=[ft.DropdownOption(key=str(row[0]), text=row[1]) for row in owners],
+            border_radius=0,
+        )
+        name_field = ft.TextField(
+            label="Group name",
+            value=existing[2] if existing else "",
+            border_radius=0,
+        )
+
+        def save_group(e):
+            try:
+                if not owner_field.value:
+                    raise ValueError("Create an account owner first")
+                if existing:
+                    update_account_group(group_id, int(owner_field.value), name_field.value)
+                else:
+                    create_account_group(int(owner_field.value), name_field.value)
+                page.pop_dialog()
+                refresh_accounts()
+            except (ValueError, sqlite3.IntegrityError) as ex:
+                page.show_dialog(ft.AlertDialog(
+                    title=ft.Text("Could not save group"),
+                    content=ft.Text(str(ex)),
+                ))
+
+        def archive_group(e):
+            try:
+                archive_account_group(group_id)
+                page.pop_dialog()
+                refresh_accounts()
+            except ValueError as ex:
+                page.show_dialog(ft.AlertDialog(
+                    title=ft.Text("Could not archive group"),
+                    content=ft.Text(str(ex)),
+                ))
+
+        page.show_dialog(ft.AlertDialog(
+            modal=True,
+            title=ft.Text("Edit account group" if existing else "Create account group"),
+            content=ft.Container(
+                width=420,
+                content=ft.Column([owner_field, name_field], tight=True, spacing=8),
+            ),
+            actions=[
+                ft.TextButton(
+                    "Archive", visible=bool(existing), on_click=archive_group
+                ),
+                ft.TextButton("Cancel", on_click=lambda e: page.pop_dialog()),
+                ft.FilledButton("Save", on_click=save_group),
+            ],
+        ))
+
+    def open_hierarchy_manager(e=None):
+        rows = []
+        for owner_id, owner_name, _ in get_account_owners():
+            groups = get_account_groups(owner_id)
+            rows.extend([
+                ft.Row([
+                    ft.Text(owner_name, weight=ft.FontWeight.BOLD, expand=True),
+                    ft.IconButton(
+                        icon=ft.Icons.EDIT,
+                        tooltip="Edit owner",
+                        on_click=lambda e, oid=owner_id: open_owner_dialog(oid),
+                    ),
+                ]),
+            ])
+            if groups:
+                rows.extend(
+                    ft.Row([
+                        ft.Container(width=18),
+                        ft.Icon(ft.Icons.FOLDER_OUTLINED, size=16, color=palette["muted"]),
+                        ft.Text(group[2], expand=True),
+                        ft.IconButton(
+                            icon=ft.Icons.EDIT,
+                            tooltip="Edit account group",
+                            on_click=lambda e, gid=group[0]: open_group_dialog(gid),
+                        ),
+                    ]) for group in groups
+                )
+            else:
+                rows.append(ft.Text("No account groups", color=palette["muted"], size=11))
+        if not rows:
+            rows.append(ft.Text("Create an owner before adding account groups.", color=palette["muted"]))
+        page.show_dialog(ft.AlertDialog(
+            modal=True,
+            scrollable=True,
+            title=ft.Text("Account owners and groups"),
+            content=ft.Container(
+                width=520,
+                content=ft.Column(rows, tight=True, spacing=6),
+            ),
+            actions=[
+                ft.TextButton("Add owner", on_click=lambda e: open_owner_dialog()),
+                ft.TextButton("Add group", on_click=lambda e: open_group_dialog()),
+                ft.FilledButton("Close", on_click=lambda e: page.pop_dialog()),
+            ],
+        ))
+
+    def refresh_accounts(e=None):
         account_list.controls.clear()
-        for account_id, code, name, account_type, opening_deposit, opening_withdrawal, _ in get_accounts():
-            deposits, withdrawals, balance = get_summary(account_id)
+        for account_id, code, name, account_type, owner, group, _, owner_id, group_id in search_accounts(
+            account_search_input.value or ""
+        ):
+            balance = get_summary(account_id)[2]
             account_list.controls.append(
                 ft.Card(
                     bgcolor=palette["transaction_card"],
@@ -2136,9 +3150,13 @@ def main(page: ft.Page, startup_database=None):
                                     [
                                         ft.Column(
                                             [
-                                                ft.Text(name, weight=ft.FontWeight.BOLD),
                                                 ft.Text(
-                                                    f"{code}  -  {account_type}",
+                                                    f"{code} - {name}",
+                                                    weight=ft.FontWeight.BOLD,
+                                                ),
+                                                ft.Text(
+                                                    f"{owner or 'Unassigned owner'} → "
+                                                    f"{group or 'Unassigned group'} → {account_type}",
                                                     size=11,
                                                     color=palette["muted"],
                                                 ),
@@ -2194,6 +3212,8 @@ def main(page: ft.Page, startup_database=None):
         if hasattr(page, "update"):
             page.update()
 
+    account_search_input.on_change = refresh_accounts
+
     add_account_button = ft.FilledButton(
         "Create account",
         icon=ft.Icons.ADD,
@@ -2202,6 +3222,11 @@ def main(page: ft.Page, startup_database=None):
         elevation=0,
         on_click=open_create_account_dialog,
     )
+    manage_hierarchy_button = ft.OutlinedButton(
+        "Owners and groups",
+        icon=ft.Icons.ACCOUNT_TREE,
+        on_click=open_hierarchy_manager,
+    )
 
     accounts_card = ft.Card(
         visible=False,
@@ -2209,7 +3234,7 @@ def main(page: ft.Page, startup_database=None):
         bgcolor=palette["white"],
         elevation=0,
         variant=ft.CardVariant.OUTLINED,
-        shape=ft.RoundedRectangleBorder(radius=0),
+        shape=ft.RoundedRectangleBorder(radius=8),
         content=ft.Container(
             expand=True,
             padding=12,
@@ -2217,8 +3242,9 @@ def main(page: ft.Page, startup_database=None):
                 [
                     account_list,
                     ft.Row(
-                        [add_account_button],
+                        [add_account_button, manage_hierarchy_button, account_search_input],
                         alignment=ft.MainAxisAlignment.END,
+                        wrap=True,
                     ),
                 ],
                 expand=True,
@@ -2366,7 +3392,7 @@ def main(page: ft.Page, startup_database=None):
         page.show_dialog(ft.AlertDialog(
             modal=True,
             scrollable=True,
-            title=ft.Text(f"Transaction - {account[2]}"),
+            title=ft.Text(f"Transaction - {account[1]} - {account[2]}"),
             content=ft.Container(
                 width=520,
                 content=ft.Column(
@@ -2644,6 +3670,142 @@ def main(page: ft.Page, startup_database=None):
                 )
             )
 
+    # ---------------- REPORTS ----------------
+
+    report_status = ft.Text("Generate a current all-account balance report.", color=palette["muted"])
+    report_list = ft.Column(spacing=5, scroll=ft.ScrollMode.AUTO, expand=True)
+
+    def refresh_reports(e=None):
+        report_list.controls.clear()
+        rows = account_balance_rows()
+        for row in rows:
+            report_header = ft.Row([
+                ft.Column([
+                    ft.Text(
+                        f'{row["account_number"]} - {row["account_name"]}',
+                        weight=ft.FontWeight.BOLD,
+                        size=14,
+                        overflow=ft.TextOverflow.ELLIPSIS,
+                    ),
+                    ft.Text(
+                        f'{row["owner"] or "Unassigned owner"} / '
+                        f'{row["group"] or "Unassigned group"} / {row["account_type"]}',
+                        size=11,
+                        color=palette["muted"],
+                        overflow=ft.TextOverflow.ELLIPSIS,
+                    ),
+                ], expand=True, spacing=2),
+                ft.Text(
+                    "Active" if row["active"] else "Archived",
+                    size=11,
+                    color=palette["muted"],
+                ),
+            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN)
+            current_balance = ft.Column([
+                ft.Text("Current balance", size=11, color=palette["muted"]),
+                ft.Text(
+                    masked(row["current_balance"]),
+                    weight=ft.FontWeight.BOLD,
+                    size=18,
+                    color=(
+                        palette["positive"]
+                        if row["current_balance"] >= 0
+                        else palette["negative"]
+                    ),
+                ),
+            ], spacing=2, col={"xs": 12, "sm": 6, "md": 3})
+            metrics = []
+            for label, value in (
+                ("Opening", row["opening_balance"]),
+                ("Deposits", row["total_deposits"]),
+                ("Withdrawals", row["total_withdrawals"]),
+            ):
+                metrics.append(ft.Column([
+                    ft.Text(label, size=11, color=palette["muted"]),
+                    ft.Text(masked(value), size=13, weight=ft.FontWeight.W_500),
+                ], spacing=2, col={"xs": 12, "sm": 4, "md": 3}))
+            report_list.controls.append(ft.Card(
+                bgcolor=palette["transaction_card"],
+                elevation=0,
+                variant=ft.CardVariant.OUTLINED,
+                shape=item_card_shape(),
+                content=ft.Container(
+                    padding=12,
+                    content=ft.Column([
+                        report_header,
+                        ft.Divider(color=palette["line"], height=1),
+                        ft.ResponsiveRow(
+                            [current_balance, *metrics],
+                            spacing=12,
+                            run_spacing=10,
+                            vertical_alignment=ft.CrossAxisAlignment.START,
+                        ),
+                    ], spacing=10),
+                ),
+            ))
+        report_status.value = (
+            f"Generated {datetime.now().astimezone().strftime('%d %b %Y, %I:%M %p')} "
+            f"with {len(rows)} account(s), including zero balances."
+        )
+        if hasattr(page, "update"):
+            page.update()
+
+    async def export_account_balances_clicked(e):
+        try:
+            csv_bytes = create_account_balances_csv_bytes()
+            export_date = datetime.now().astimezone().strftime("%Y-%m-%d")
+            destination = await file_picker.save_file(
+                dialog_title="Export account balances report",
+                file_name=f"pledger-account-balances-{export_date}.csv",
+                file_type=ft.FilePickerFileType.CUSTOM,
+                allowed_extensions=["csv"],
+                src_bytes=csv_bytes,
+            )
+            if destination is None and not page.web:
+                return
+            refresh_reports()
+            page.show_dialog(ft.AlertDialog(
+                title=ft.Text("Account balances exported"),
+                content=ft.Text(destination or "The report download has started."),
+            ))
+        except Exception as ex:
+            page.show_dialog(ft.AlertDialog(
+                title=ft.Text("Report export failed"),
+                content=ft.Text(str(ex)),
+            ))
+
+    reports_card = ft.Card(
+        visible=False,
+        expand=True,
+        bgcolor=palette["white"],
+        elevation=0,
+        variant=ft.CardVariant.OUTLINED,
+        shape=ft.RoundedRectangleBorder(radius=8),
+        content=ft.Container(
+            expand=True,
+            padding=12,
+            content=ft.Column([
+                ft.Text("Account balances", size=18, weight=ft.FontWeight.BOLD),
+                ft.Text(
+                    "All accounts are included, including archived and zero-balance accounts.",
+                    color=palette["muted"],
+                ),
+                ft.Row([
+                    ft.OutlinedButton(
+                        "Generate report", icon=ft.Icons.REFRESH, on_click=refresh_reports
+                    ),
+                    ft.FilledButton(
+                        "Export CSV", icon=ft.Icons.DOWNLOAD,
+                        on_click=export_account_balances_clicked,
+                    ),
+                ], wrap=True),
+                report_status,
+                ft.Divider(color=palette["line"]),
+                report_list,
+            ], expand=True, spacing=8),
+        ),
+    )
+
     # ---------------- TABS ----------------
 
     def change_view(view_name, account_id=None):
@@ -2653,7 +3815,7 @@ def main(page: ft.Page, startup_database=None):
             view_state["account_id"] = account_id
 
         if view_state["value"] == "dashboard":
-            page_title.value = ""
+            page_title.value = "Dashboard"
         elif view_state["value"] == "transactions":
             page_title.value = "Transactions"
             update_transaction_account_options()
@@ -2661,18 +3823,21 @@ def main(page: ft.Page, startup_database=None):
         elif view_state["value"] == "accounts":
             page_title.value = "Chart of Accounts"
             refresh_accounts()
+        elif view_state["value"] == "reports":
+            page_title.value = "Reports"
+            refresh_reports()
         elif view_state["value"] == "account":
             account = get_account(view_state["account_id"])
-            page_title.value = account[2] if account else "Account"
+            page_title.value = f"{account[1]} - {account[2]}" if account else "Account"
         elif view_state["value"] == "deposits":
             account = get_account(view_state["account_id"])
             account_type = account[3] if account else "Entity"
-            page_title.value = f"{transaction_type_name('deposit', account_type)} - {account[2] if account else 'Account'}"
+            page_title.value = f"{transaction_type_name('deposit', account_type)} - {account[1]} - {account[2]}" if account else "Account"
         elif view_state["value"] == "withdrawals":
             account = get_account(view_state["account_id"])
             account_type = account[3] if account else "Entity"
             action = "Increase" if account_type == "Liability" else "Withdraw"
-            page_title.value = f"{action} - {account[2] if account else 'Account'}"
+            page_title.value = f"{action} - {account[1]} - {account[2]}" if account else "Account"
         else:
             page_title.value = "Settings"
 
@@ -2682,22 +3847,25 @@ def main(page: ft.Page, startup_database=None):
         settings_card.visible = view_state["value"] == "settings"
         accounts_card.visible = view_state["value"] == "accounts"
         transactions_card.visible = view_state["value"] == "transactions"
+        reports_card.visible = view_state["value"] == "reports"
         history_title.visible = view_state["value"] in ("dashboard", "account", "deposits", "withdrawals")
         history_container.visible = view_state["value"] in ("dashboard", "account", "deposits", "withdrawals")
         show_more_row.visible = view_state["value"] in ("dashboard", "account", "deposits", "withdrawals")
         update_navigation_selection()
         menu_scrim.visible = False
-        menu_panel.visible = False
+        menu_panel.visible = view_state["desktop"]
         refresh_all()
 
     def open_drawer(e):
+        if view_state["desktop"]:
+            return
         menu_scrim.visible = True
         menu_panel.visible = True
         page.update()
 
     def close_menu(e=None):
         menu_scrim.visible = False
-        menu_panel.visible = False
+        menu_panel.visible = view_state["desktop"]
         page.update()
 
     def make_menu_destination(view_name, label, icon):
@@ -2742,6 +3910,9 @@ def main(page: ft.Page, startup_database=None):
         "accounts": make_menu_destination(
             "accounts", "Accounts", ft.Icons.ACCOUNT_BALANCE
         ),
+        "reports": make_menu_destination(
+            "reports", "Reports", ft.Icons.BAR_CHART
+        ),
     }
     settings_button = make_menu_destination(
         "settings", "Settings", ft.Icons.SETTINGS_OUTLINED
@@ -2770,6 +3941,12 @@ def main(page: ft.Page, startup_database=None):
         label.weight = (
             ft.FontWeight.BOLD if selected else ft.FontWeight.NORMAL
         )
+        if "mobile_navigation" in locals():
+            view_names = [
+                "dashboard", "transactions", "accounts", "reports", "settings"
+            ]
+            if view_state["value"] in view_names:
+                mobile_navigation.selected_index = view_names.index(view_state["value"])
 
     menu_close_button = ft.IconButton(
         icon=ft.Icons.CLOSE,
@@ -2813,8 +3990,9 @@ def main(page: ft.Page, startup_database=None):
         left=0,
         top=0,
         bottom=0,
-        width=300,
+        width=248,
         bgcolor=palette["white"],
+        border=ft.Border(right=ft.BorderSide(1, palette["line"])),
         border_radius=0,
         content=ft.Column(
             [
@@ -2838,6 +4016,7 @@ def main(page: ft.Page, startup_database=None):
                 ft.Divider(color=palette["line"], height=1),
                 main_screen_button,
                 settings_button,
+                nav_buttons["reports"],
                 ft.Container(height=16),
             ],
             expand=True,
@@ -2852,6 +4031,53 @@ def main(page: ft.Page, startup_database=None):
         bottom=0,
         bgcolor="#66000000",
         on_click=close_menu,
+    )
+
+    mobile_view_names = [
+        "dashboard", "transactions", "accounts", "reports", "settings"
+    ]
+
+    def mobile_navigation_changed(e):
+        change_view(mobile_view_names[e.control.selected_index])
+
+    mobile_navigation = ft.NavigationBar(
+        visible=False,
+        selected_index=0,
+        height=68,
+        left=0,
+        right=0,
+        bottom=0,
+        bgcolor=palette["white"],
+        indicator_color=palette["blue_light"],
+        elevation=0,
+        border=ft.Border(top=ft.BorderSide(1, palette["line"])),
+        destinations=[
+            ft.NavigationBarDestination(
+                icon=ft.Icons.DASHBOARD_OUTLINED,
+                selected_icon=ft.Icons.DASHBOARD,
+                label="Home",
+            ),
+            ft.NavigationBarDestination(
+                icon=ft.Icons.RECEIPT_LONG_OUTLINED,
+                selected_icon=ft.Icons.RECEIPT_LONG,
+                label="Activity",
+            ),
+            ft.NavigationBarDestination(
+                icon=ft.Icons.ACCOUNT_BALANCE_OUTLINED,
+                selected_icon=ft.Icons.ACCOUNT_BALANCE,
+                label="Accounts",
+            ),
+            ft.NavigationBarDestination(
+                icon=ft.Icons.BAR_CHART,
+                label="Reports",
+            ),
+            ft.NavigationBarDestination(
+                icon=ft.Icons.SETTINGS_OUTLINED,
+                selected_icon=ft.Icons.SETTINGS,
+                label="Settings",
+            ),
+        ],
+        on_change=mobile_navigation_changed,
     )
     update_navigation_selection()
 
@@ -2995,13 +4221,45 @@ def main(page: ft.Page, startup_database=None):
         icon=ft.Icons.DOWNLOAD,
         on_click=export_csv_clicked,
     )
+    attachment_limit_input = ft.TextField(
+        label="Maximum total attachments per transaction (MB)",
+        value=f"{get_attachment_limit_bytes() / 1024 / 1024:.2f}",
+        keyboard_type=ft.KeyboardType.NUMBER,
+        dense=True,
+        width=260,
+        border=field_border,
+    )
+    attachment_limit_status = ft.Text(
+        "The limit is shared by all files attached to one transaction.",
+        size=12,
+        color=palette["muted"],
+    )
+
+    def save_attachment_limit(e):
+        try:
+            limit = set_attachment_limit_mb(attachment_limit_input.value)
+            attachment_limit_input.value = f"{limit / 1024 / 1024:.2f}"
+            attachment_limit_status.value = (
+                f"Saved: {limit / 1024 / 1024:.2f} MB total per transaction."
+            )
+            attachment_limit_status.color = palette["muted"]
+        except ValueError as ex:
+            attachment_limit_status.value = str(ex)
+            attachment_limit_status.color = palette["negative"]
+        page.update()
+
+    save_attachment_limit_button = ft.FilledButton(
+        "Save attachment limit",
+        icon=ft.Icons.SAVE,
+        on_click=save_attachment_limit,
+    )
     settings_card = ft.Card(
         visible=False,
         expand=True,
         bgcolor=palette["white"],
         elevation=0,
         variant=ft.CardVariant.OUTLINED,
-        shape=ft.RoundedRectangleBorder(radius=0),
+        shape=ft.RoundedRectangleBorder(radius=8),
         content=ft.Container(
             expand=True,
             padding=12,
@@ -3009,7 +4267,6 @@ def main(page: ft.Page, startup_database=None):
                 [
                     settings_heading,
                     settings_description,
-                    privacy_divider,
                     ft.Row(
                         [appearance_switch, accent_input],
                         spacing=8,
@@ -3022,10 +4279,23 @@ def main(page: ft.Page, startup_database=None):
                         run_spacing=4,
                     ),
                     accent_status,
+                    settings_divider,
                     settings_privacy_heading,
                     settings_privacy_description,
                     privacy_switch,
-                    settings_divider,
+                    privacy_divider,
+                    ft.Text("Attachments", size=18, weight=ft.FontWeight.BOLD),
+                    ft.Text(
+                        "Set the combined storage capacity available to files on each transaction. "
+                        "Attachment bytes are stored inside the database.",
+                        color=palette["muted"],
+                    ),
+                    ft.Row([
+                        attachment_limit_input,
+                        save_attachment_limit_button,
+                    ], wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                    attachment_limit_status,
+                    data_divider,
                     ft.Text(
                         "Database password",
                         size=18,
@@ -3037,30 +4307,22 @@ def main(page: ft.Page, startup_database=None):
                     ),
                     ft.ResponsiveRow(
                         [new_password_input, confirm_password_input],
-                        spacing=8, run_spacing=8,
+                        spacing=8,
+                        run_spacing=8,
                         vertical_alignment=ft.CrossAxisAlignment.START,
                     ),
                     ft.Row(
                         [save_password_button],
                         alignment=ft.MainAxisAlignment.END,
                     ),
-                    data_divider,
-                    ft.Text(
-                        "Data management",
-                        size=18,
-                        weight=ft.FontWeight.BOLD,
-                    ),
+                    ft.Text("Data management", size=18, weight=ft.FontWeight.BOLD),
                     ft.Row(
-                        [
-                            choose_database_button,
-                            export_database_button,
-                            export_csv_button,
-                        ],
+                        [choose_database_button, export_database_button, export_csv_button],
                         wrap=True,
                     ),
                 ],
                 expand=True,
-                spacing=8,
+                spacing=10,
                 scroll=ft.ScrollMode.AUTO,
             ),
         ),
@@ -3097,7 +4359,7 @@ def main(page: ft.Page, startup_database=None):
         bgcolor=palette["white"],
         elevation=0,
         variant=ft.CardVariant.OUTLINED,
-        shape=ft.RoundedRectangleBorder(radius=0),
+        shape=ft.RoundedRectangleBorder(radius=8),
         content=ft.Container(
             padding=12,
             content=ft.Column(
@@ -3144,7 +4406,7 @@ def main(page: ft.Page, startup_database=None):
         bgcolor=palette["white"],
         elevation=0,
         variant=ft.CardVariant.OUTLINED,
-        shape=ft.RoundedRectangleBorder(radius=0),
+        shape=ft.RoundedRectangleBorder(radius=8),
         content=ft.Container(
             padding=12,
             content=ft.Column(
@@ -3235,6 +4497,11 @@ def main(page: ft.Page, startup_database=None):
         entry_card.bgcolor = palette["white"]
         settings_card.bgcolor = palette["white"]
         menu_panel.bgcolor = palette["white"]
+        mobile_navigation.bgcolor = palette["white"]
+        mobile_navigation.indicator_color = palette["blue_light"]
+        mobile_navigation.border = ft.Border(
+            top=ft.BorderSide(1, palette["line"])
+        )
         menu_title.color = palette["ink"]
         main_screen_button.bgcolor = palette["white"]
         main_screen_button.content.controls[0].color = palette["muted"] # type: ignore
@@ -3266,43 +4533,94 @@ def main(page: ft.Page, startup_database=None):
         data_divider.color = palette["line"]
         accounts_card.bgcolor = palette["white"]
         transactions_card.bgcolor = palette["white"]
+        reports_card.bgcolor = palette["white"]
         transaction_start_input.bgcolor = palette["white"]
         transaction_start_input.border = create_field_border() # type: ignore
         transaction_end_input.bgcolor = palette["white"]
         transaction_end_input.border = create_field_border() # type: ignore
         transaction_limit_input.bgcolor = palette["white"]
         transaction_limit_input.border = create_field_border() # type: ignore
+        transaction_search_input.bgcolor = palette["white"]
+        transaction_search_input.border = create_field_border() # type: ignore
+        account_search_input.bgcolor = palette["white"]
+        account_search_input.border = create_field_border() # type: ignore
+        attachment_limit_input.bgcolor = palette["white"]
+        attachment_limit_input.border = create_field_border() # type: ignore
         history_title.color = palette["ink"]
         page_title.color = palette["accent_foreground"]
         add_account_button.bgcolor = palette["blue"]
         add_account_button.color = palette["accent_foreground"]
         refresh_accounts()
         refresh_all()
+        apply_responsive_layout()
 
+    app_column = ft.Column(
+        [
+            header,
+            summary,
+            entry_card,
+            settings_card,
+            accounts_card,
+            transactions_card,
+            history_title,
+            history_container,
+            show_more_row,
+            reports_card,
+        ],
+        expand=True,
+        spacing=10,
+    )
     app_stack = ft.Stack(
         controls=[
-            ft.Column(
-                [
-                    header,
-                    summary,
-                    entry_card,
-                    settings_card,
-                    accounts_card,
-                    transactions_card,
-                    history_title,
-                    history_container,
-                    show_more_row,
-                ],
-                expand=True,
-                spacing=8,
-            ),
+            app_column,
             menu_scrim,
             menu_panel,
+            mobile_navigation,
         ],
         fit=ft.StackFit.EXPAND,
         expand=True,
         visible=False,
     )
+
+    def apply_responsive_layout(e=None):
+        width = float(
+            getattr(e, "width", 0)
+            or getattr(page, "width", 0)
+            or getattr(page.window, "width", 0)
+            or 1050
+        )
+        desktop = width >= 900
+        view_state["desktop"] = desktop
+        mobile_navigation.visible = not desktop
+        menu_close_button.visible = not desktop
+        menu_panel.width = 248 if desktop else min(300, max(260, width - 48))
+        menu_panel.visible = desktop
+        menu_scrim.visible = False
+        header.content.controls[0].visible = not desktop  # type: ignore
+        header.bgcolor = palette["blue"] if desktop else palette["white"]
+        header.border = (
+            None if desktop else ft.Border(bottom=ft.BorderSide(1, palette["line"]))
+        )
+        page_title.color = palette["accent_foreground"] if desktop else palette["ink"]
+        header.content.controls[0].icon_color = (  # type: ignore
+            palette["accent_foreground"] if desktop else palette["ink"]
+        )
+        if desktop:
+            app_column.margin = ft.Margin.only(left=264, right=24, top=8, bottom=16)
+            header.height = 64
+            menu_panel.border = ft.Border(
+                right=ft.BorderSide(1, palette["line"])
+            )
+        else:
+            app_column.margin = ft.Margin.only(left=8, right=8, top=8, bottom=76)
+            header.height = 56
+            menu_panel.border = ft.Border(
+                right=ft.BorderSide(1, palette["line"])
+            )
+        if hasattr(page, "update"):
+            page.update()
+
+    page.on_resize = apply_responsive_layout
 
     startup_password = ft.TextField(
         label="Database password",
@@ -3378,6 +4696,13 @@ def main(page: ft.Page, startup_database=None):
             accent_status.value = f"Saved accent color is invalid: {ex}"
             accent_status.color = palette["negative"]
         accent_input.value = appearance_state["accent"]
+        attachment_limit_input.value = (
+            f"{get_attachment_limit_bytes() / 1024 / 1024:.2f}"
+        )
+        attachment_limit_status.value = (
+            "The limit is shared by all files attached to one transaction."
+        )
+        attachment_limit_status.color = palette["muted"]
         startup_screen.visible = False
         app_stack.visible = True
         apply_appearance(appearance_state["dark"])
@@ -3593,6 +4918,7 @@ def main(page: ft.Page, startup_database=None):
             expand=True,
         ),
     )
+    apply_responsive_layout()
 
     if startup_database is not None:
         finish_open_database()

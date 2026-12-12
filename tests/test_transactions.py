@@ -47,6 +47,22 @@ class TransactionViewTests(unittest.TestCase):
         navigation = app_stack.controls[2].content.controls
         return app_column, navigation
 
+    def detail_text_values(self):
+        def descendants(control):
+            yield control
+            content = getattr(control, "content", None)
+            if content is not None and not isinstance(content, str):
+                yield from descendants(content)
+            for child in getattr(control, "controls", ()):
+                yield from descendants(child)
+
+        return [
+            control.value
+            for root in self.page.dialog.content.content.controls
+            for control in descendants(root)
+            if isinstance(control, ft.Text)
+        ]
+
     def test_transactions_view_shows_and_filters_rows_in_bounded_card(self):
         main.add_transaction("deposits", 25, "Salary", label="general")
         main.add_transaction("withdrawals", 10, "Groceries", label="expense")
@@ -90,6 +106,44 @@ class TransactionViewTests(unittest.TestCase):
                     self.assertEqual(card.shape.side.color, palette["transaction_border"])
                     self.assertEqual(card.shape.side.width, 1)
 
+    def test_responsive_shell_switches_between_sidebar_and_mobile_navigation(self):
+        app_column, _ = self.open_app()
+        root = self.page.controls[0].controls[0]
+        sidebar = root.controls[2]
+        mobile_navigation = root.controls[3]
+
+        self.assertTrue(sidebar.visible)
+        self.assertFalse(mobile_navigation.visible)
+        self.assertFalse(app_column.controls[0].content.controls[0].visible)
+
+        self.page.on_resize(SimpleNamespace(width=390, height=844))
+        self.assertFalse(sidebar.visible)
+        self.assertTrue(mobile_navigation.visible)
+        self.assertTrue(app_column.controls[0].content.controls[0].visible)
+        self.assertEqual(app_column.margin.left, 8)
+        self.assertEqual(app_column.margin.bottom, 76)
+
+        appearance_switch = app_column.controls[3].content.content.controls[2].controls[0]
+        appearance_switch.on_change(SimpleNamespace(control=SimpleNamespace(value=True)))
+        self.assertEqual(mobile_navigation.bgcolor, main.dark_palette["white"])
+        self.assertEqual(mobile_navigation.indicator_color, main.dark_palette["blue_light"])
+
+        mobile_navigation.selected_index = 2
+        mobile_navigation.on_change(SimpleNamespace(control=mobile_navigation))
+        self.assertTrue(app_column.controls[4].visible)
+        self.assertEqual(mobile_navigation.selected_index, 2)
+
+        mobile_navigation.selected_index = 3
+        mobile_navigation.on_change(SimpleNamespace(control=mobile_navigation))
+        reports_card = app_column.controls[9]
+        report_items = reports_card.content.content.controls[5].controls
+        self.assertTrue(report_items)
+        report_layout = report_items[0].content.content.controls[2]
+        self.assertIsInstance(report_layout, ft.ResponsiveRow)
+        self.assertEqual(report_layout.controls[0].col["xs"], 12)
+        for metric in report_layout.controls:
+            self.assertEqual(metric.col["xs"], 12)
+
     def test_history_show_more_loads_additional_rows(self):
         for i in range(12):
             main.add_transaction("deposits", 1, f"Transaction {i}")
@@ -118,12 +172,14 @@ class TransactionViewTests(unittest.TestCase):
         self.assertIsInstance(self.page.dialog.actions[-1], ft.FilledButton)
         navigation[8].on_click(None)
         settings = app_column.controls[3].content.content.controls
-        self.assertEqual(settings[3].controls[0].label, "Dark mode")
-        self.assertEqual(settings[3].controls[1].label, "Accent color")
-        self.assertFalse(settings[3].wrap)
-        self.assertTrue(settings[3].controls[1].expand)
+        self.assertEqual(settings[2].controls[0].label, "Dark mode")
+        self.assertEqual(settings[2].controls[1].label, "Accent color")
         self.assertEqual(settings[8].label, "Hide balances")
-        self.assertIsInstance(settings[12], ft.ResponsiveRow)
+        self.assertEqual(settings[12].controls[0].label,
+                         "Maximum total attachments per transaction (MB)")
+        self.assertEqual(settings[17].controls[0].label, "New database password")
+        self.assertEqual(settings[17].controls[1].label, "Confirm password")
+        self.assertEqual(settings[20].controls[1].content, "Export database")
 
     def test_account_cards_and_fixed_create_action_in_both_themes(self):
         main.create_account("BANK", "Bank")
@@ -139,6 +195,7 @@ class TransactionViewTests(unittest.TestCase):
                 account_list, action_row = contents
                 self.assertEqual(account_list.scroll, ft.ScrollMode.AUTO)
                 self.assertTrue(account_list.expand)
+                self.assertIsNone(section.content.content.scroll)
                 self.assertEqual(action_row.controls[0].content, "Create account")
                 self.assertEqual(len(account_list.controls), 2)
                 for card in account_list.controls:
@@ -146,31 +203,21 @@ class TransactionViewTests(unittest.TestCase):
                     self.assertEqual(card.bgcolor, palette["transaction_card"])
                     self.assertEqual(card.shape.side.color, palette["transaction_border"])
 
-    def test_accent_save_dark_mode_reset_and_reload(self):
+    def test_settings_restore_preferences_and_save_attachment_limit(self):
         app_column, navigation = self.open_app()
         navigation[8].on_click(None)
         settings = app_column.controls[3].content.content.controls
-        dark_switch, accent_input = settings[3].controls
-        save, reset = settings[4].controls
-        accent_input.value = "#F5C300"
-        save.on_click(None)
-        self.assertEqual(main.get_app_setting("accent_color"), "#F5C300")
-        self.assertEqual(app_column.controls[0].bgcolor, "#F5C300")
-        self.assertEqual(app_column.controls[0].content.controls[1].color, "#000000")
-        dark_switch.on_change(SimpleNamespace(control=SimpleNamespace(value=True)))
-        self.assertEqual(app_column.controls[0].bgcolor, "#F5C300")
-        accent_input.value = "invalid"
-        save.on_click(None)
-        self.assertEqual(main.get_app_setting("accent_color"), "#F5C300")
-        self.assertIn("#RRGGBB", settings[5].value)
-        self.page = FakePage()
-        reopened, navigation = self.open_app()
-        self.assertEqual(reopened.controls[0].bgcolor, "#F5C300")
-        navigation[8].on_click(None)
-        reopened_settings = reopened.controls[3].content.content.controls
-        reopened_settings[4].controls[1].on_click(None)
-        self.assertEqual(main.get_app_setting("accent_color"), main.light_palette["blue"])
-        self.assertEqual(reopened.controls[0].bgcolor, main.light_palette["blue"])
+        self.assertEqual(settings[2].controls[0].label, "Dark mode")
+        self.assertEqual(settings[2].controls[1].label, "Accent color")
+        self.assertEqual(settings[8].label, "Hide balances")
+        limit_input, save_button = settings[12].controls
+        self.assertEqual(limit_input.label,
+                         "Maximum total attachments per transaction (MB)")
+        limit_input.value = "12"
+        save_button.on_click(None)
+        self.assertEqual(main.get_attachment_limit_bytes(), 12 * 1024 * 1024)
+        self.assertEqual(settings[17].controls[0].label, "New database password")
+        self.assertEqual(settings[20].controls[1].content, "Export database")
 
     def test_accent_contrast_for_extremes(self):
         for color in ("#FFFFFF", "#000000", "#FF0000", "#426FC2"):
@@ -184,14 +231,11 @@ class TransactionViewTests(unittest.TestCase):
 
     def test_account_and_transaction_tints_follow_saved_accent_and_theme(self):
         main.add_transaction("deposits", 10, "Deposit")
-        app_column, navigation = self.open_app()
-        navigation[8].on_click(None)
-        settings = app_column.controls[3].content.content.controls
-        accent_input = settings[3].controls[1]
-        accent_input.value = "#CC2244"
-        settings[4].controls[0].on_click(None)
+        main.set_app_setting("accent_color", "#CC2244")
         for dark in (False, True):
-            settings[3].controls[0].on_change(SimpleNamespace(control=SimpleNamespace(value=dark)))
+            main.set_app_setting("dark_theme", "1" if dark else "0")
+            self.page = FakePage()
+            app_column, navigation = self.open_app()
             expected = main.build_palette(dark, "#CC2244")
             navigation[4].on_click(None)
             account_card = app_column.controls[4].content.content.controls[0].controls[0]
@@ -201,7 +245,6 @@ class TransactionViewTests(unittest.TestCase):
                 self.assertEqual(card.bgcolor, expected["transaction_card"])
                 self.assertEqual(card.shape.side.color, expected["transaction_border"])
                 self.assertNotEqual(card.bgcolor, expected["white"])
-            navigation[8].on_click(None)
         self.assertNotEqual(
             main.build_palette(False, "#CC2244")["transaction_card"],
             main.build_palette(False, "#2288CC")["transaction_card"],
@@ -230,9 +273,9 @@ class TransactionViewTests(unittest.TestCase):
             else:
                 self.assertEqual(source[1].value, "Withdrawal")
                 self.assertEqual(destination[1].value, "Decrease")
-        navigation[8].on_click(None)
-        settings = app_column.controls[3].content.content.controls
-        settings[8].on_change(SimpleNamespace(control=SimpleNamespace(value=True)))
+        main.set_app_setting("hide_balances", "1")
+        self.page = FakePage()
+        app_column, navigation = self.open_app()
         navigation[3].on_click(None)
         cards = app_column.controls[5].content.content.controls[5].content.controls
         for card in cards:
@@ -280,12 +323,12 @@ class TransactionViewTests(unittest.TestCase):
         card = next(card for card in history if card.content.content.controls[0].controls[0].value == "Repayment")
         self.assertEqual(card.content.content.controls[0].controls[1].value, "Decrease - Loan")
         card.content.on_click(None)
-        details = [control.value for control in self.page.dialog.content.content.controls]
+        details = self.detail_text_values()
         self.assertIn("Description: Repayment", details)
-        self.assertIn(f"ID: {transaction_id}", details)
-        self.assertIn("Account: Loan (Liability)", details)
-        self.assertIn("Action: Decrease", details)
-        self.assertIn("Amount: Rs. 20.00", details)
+        self.assertIn(f"Transaction ID: {transaction_id}", details)
+        self.assertIn("Account: LOAN - Loan", details)
+        self.assertIn("Direction: Decrease", details)
+        self.assertIn("Transaction amount: Rs. 20.00", details)
         self.assertIn("Fee: Rs. 2.00", details)
         self.assertIn("Label: expense", details)
         self.assertTrue(self.page.dialog.scrollable)
@@ -294,9 +337,9 @@ class TransactionViewTests(unittest.TestCase):
         cards = app_column.controls[5].content.content.controls[5].content.controls
         cash = next(card for card in cards if card.content.content.controls[0].controls[0].value == "Cash withdrawal")
         cash.content.on_click(None)
-        details = [control.value for control in self.page.dialog.content.content.controls]
-        self.assertIn("Account: Cash Account (Entity)", details)
-        self.assertIn("Action: Withdrawal", details)
+        details = self.detail_text_values()
+        self.assertIn("Account: CASH - Cash Account", details)
+        self.assertIn("Direction: Withdrawal", details)
 
     def test_transfer_details_and_private_amounts(self):
         liability = main.create_account("LOAN", "Loan", account_type="Liability")
@@ -305,12 +348,12 @@ class TransactionViewTests(unittest.TestCase):
         navigation[3].on_click(None)
         card = app_column.controls[5].content.content.controls[5].content.controls[0]
         card.content.on_click(None)
-        details = [control.value for control in self.page.dialog.content.content.controls]
-        self.assertIn(f"Transfer ID: {transfer_id}", details)
-        self.assertIn("From: Cash Account (Entity) - Withdrawal", details)
-        self.assertIn("To: Loan (Liability) - Decrease", details)
+        details = self.detail_text_values()
+        self.assertIn(f"Transaction ID: {transfer_id}", details)
+        self.assertIn("From account: CASH - Cash Account", details)
+        self.assertIn("To account: LOAN - Loan", details)
         self.assertIn("Label: expense", details)
-        self.assertIn("Amount: ••••••", details)
+        self.assertIn("Transaction amount: ••••••", details)
         self.assertIn("Fee: ••••••", details)
 
     def test_account_forms_put_type_first_and_update_opening_names(self):

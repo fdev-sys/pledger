@@ -8,19 +8,55 @@ views. These views include transfer entries and retain the original amounts,
 including the negative sign on withdrawals. They reflect the account's current
 type and include archived accounts.
 
-The interface adapts its filters and forms to narrow screens. Scroll the
-transaction history or a settings page to reach additional entries and actions.
+The interface uses a responsive, screen-size-aware shell. Desktop screens use
+a persistent navigation sidebar and a wider workspace; screens below 900px use
+a compact header with a bottom navigation bar, stacked filters, and touch-sized
+controls. The visual language follows a restrained shadcn-style system with
+neutral surfaces, subtle borders, 8px radii, readable contrast, and accent-only
+primary actions. The Chart of Accounts supports live search by account name,
+number, owner, or group. Owners
+contain account groups, and groups contain accounts. Database triggers and the
+application helpers both prevent an account group from being assigned to the
+wrong owner. Account numbers are shown beside account names in account lists,
+selectors, transaction cards, and transaction details.
 
-In Settings, set an accent color using a six-digit hex value such as `#426FC2`.
-The color is saved in the current database, used in both light and dark modes,
-and can be reset to the default. Text and icons may use a contrasting shade for
-readability.
-Account and transaction cards use a tint derived from the accent color. Transfer
-cards show the amount on both account sides: withdrawals and liability increases
-are red; deposits and liability decreases are green.
-Tap a transaction card to see its account, action, amount, fee, label, date,
-and ID. Transfer details show both accounts. Amounts and fees remain hidden
-when balance privacy is enabled.
+The Transactions page can filter and search transaction rows and export the
+matching records as UTF-8 CSV. Transaction details include financial, account,
+hierarchy, and attachment sections. Image attachments are previewed in the
+details dialog; all supported files can be downloaded or removed. Reports can
+generate and export a current balance CSV for every account, including
+zero-balance and archived accounts.
+
+Settings intentionally contains only the transaction attachment capacity and
+Database Export. The attachment limit is a combined limit for all files on one
+transaction and defaults to 10 MB. Images, PDF, Office documents, text, and
+other common document formats are allowed. Executable and unlisted extensions
+are rejected, and names are sanitized before metadata is stored.
+
+Attachment content is stored as bytes in the SQLite `transaction_attachments`
+table together with the original name, MIME type, size, storage name, and
+transaction key. Removing an attachment does not remove its transaction.
+Deleting a transaction removes all attachment rows for that transaction.
+Database Export is a complete portable backup because it includes attachment
+BLOBs as well as metadata.
+
+Opening or migrating a database adds `account_owners`, `account_groups`,
+`transaction_attachments`, `transaction_attachments.file_data`,
+`accounts.owner_id`, `accounts.group_id`, related indexes, integrity triggers,
+and the `attachment_limit_bytes` app setting. Any attachments previously stored
+under `.pledger-attachments` are imported into `file_data` during initialization;
+the old files remain as a recoverable copy. The migration is additive and
+preserves existing account and transaction records.
+
+Run the automated coverage with:
+
+```powershell
+.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+Manual checks should cover filtered transaction export, account search,
+owner/group assignment, zero-balance reports, attachment upload/download/
+removal, attachment-limit errors, image previews, and database export.
 
 ## Open a database at startup
 
