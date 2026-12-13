@@ -954,13 +954,16 @@ def transaction_edit(request, entry_id):
     initial = {
         "kind": entry.kind,
         "account": entry.account,
+        "occurred_at": entry.occurred_at,
         "amount": entry.amount,
         "fee": entry.fee,
         "label": entry.label,
         "narration": entry.narration,
     }
-    form = TransactionForm(request.POST or initial, user=request.user)
+    form = TransactionForm(request.POST or None, user=request.user, initial=initial)
     if request.method == "POST" and form.is_valid():
+        if form.cleaned_data["occurred_at"] == entry.occurred_at.replace(microsecond=0):
+            form.cleaned_data["occurred_at"] = entry.occurred_at
         update_transaction(entry, **form.cleaned_data)
         messages.success(request, "Transaction updated.")
         return redirect("transaction_detail", entry_id=entry.id)

@@ -18,6 +18,7 @@ Open `http://127.0.0.1:8000/`. A normal account can also be created at `/signup/
 ## Features
 
 - Per-user accounts, owners, groups, transactions, transfers, attachments, and reports
+- Set or edit a transaction's date and time (UTC); leave it blank to use the current time
 - Entity, liability, and representational Proxy accounts
 - Active, archived, and all-record views
 - User connections using exact usernames, with accept/reject/block workflows

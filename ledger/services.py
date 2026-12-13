@@ -63,10 +63,13 @@ def public_transaction_id(occurred_at):
 
 
 @transaction.atomic
-def create_transaction(*, user, kind, account, amount, narration, fee=0, label="general"):
+def create_transaction(
+    *, user, kind, account, amount, narration, fee=0, label="general", occurred_at=None
+):
     amount = Decimal(str(amount))
     fee = Decimal(str(fee or 0))
-    occurred_at = timezone.now()
+    if occurred_at is None:
+        occurred_at = timezone.now()
     entry = Transaction(
         user=user,
         public_id=public_transaction_id(occurred_at),
@@ -175,7 +178,9 @@ def unblock_user(*, connection, user):
     connection.delete()
 
 
-def update_transaction(entry, *, kind, account, amount, narration, fee=0, label="general"):
+def update_transaction(
+    entry, *, kind, account, amount, narration, occurred_at, fee=0, label="general"
+):
     if entry.transfer_id:
         raise ValidationError("Transfer entries cannot be edited independently.")
     entry.kind = kind
@@ -184,6 +189,7 @@ def update_transaction(entry, *, kind, account, amount, narration, fee=0, label=
     entry.fee = Decimal(str(fee or 0))
     entry.narration = str(narration).strip()
     entry.label = label
+    entry.occurred_at = occurred_at if occurred_at is not None else timezone.now()
     entry.full_clean()
     entry.save()
     return entry

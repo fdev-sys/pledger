@@ -1,6 +1,7 @@
 from django import forms
 from django.contrib.auth.forms import UserCreationForm
 from django.contrib.auth.models import User
+from django.utils import timezone
 
 from .services import safe_response_content_type
 
@@ -83,6 +84,13 @@ class AccountForm(forms.ModelForm):
 class TransactionForm(forms.Form):
     kind = forms.ChoiceField(choices=Transaction.KINDS)
     account = forms.ModelChoiceField(queryset=Account.objects.none())
+    occurred_at = forms.DateTimeField(
+        label="Date and time",
+        required=False,
+        widget=forms.DateTimeInput(
+            format="%Y-%m-%dT%H:%M:%S", attrs={"type": "datetime-local", "step": "1"}
+        ),
+    )
     amount = forms.DecimalField(max_digits=18, decimal_places=2, min_value=0.01)
     fee = forms.DecimalField(max_digits=18, decimal_places=2, min_value=0, initial=0)
     label = forms.ChoiceField(choices=Transfer.LABEL_CHOICES)
@@ -91,6 +99,9 @@ class TransactionForm(forms.Form):
     def __init__(self, *args, user=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["account"].queryset = Account.objects.filter(user=user, active=True)
+        self.fields["occurred_at"].help_text = (
+            f"Time zone: {timezone.get_current_timezone_name()}. Leave blank to use the current time."
+        )
 
 
 class PublicAccountChoiceField(forms.ModelChoiceField):

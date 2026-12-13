@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 from contextlib import closing
+from datetime import datetime, timezone as datetime_timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from pledger_site.middleware import SafeResponseHeadersMiddleware
 from pledger_site.asgi import sanitize_header_value
@@ -351,6 +353,107 @@ class LedgerServiceTests(TestCase):
         self.assertContains(dashboard, "Net balance")
         response = self.client.get(reverse("account_list"))
         self.assertNotContains(response, other_account.name)
+
+
+class TransactionDateTimeTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user("historian", password="password")
+        ensure_user_setup(self.user)
+        self.cash = Account.objects.get(user=self.user, account_code="CASH")
+        self.client.force_login(self.user)
+        self.data = {
+            "kind": Transaction.DEPOSIT,
+            "account": self.cash.id,
+            "amount": "10.00",
+            "fee": "0",
+            "label": "general",
+            "narration": "Historical entry",
+        }
+
+    def test_create_historical_transaction_and_filter_history(self):
+        page = self.client.get(reverse("transaction_create"))
+        self.assertContains(page, 'type="datetime-local"')
+        self.assertContains(page, "Time zone: UTC.")
+        self.assertIsNone(page.context["form"]["occurred_at"].value())
+        self.assertContains(page, "Leave blank to use the current time.")
+        newer = create_transaction(
+            user=self.user, kind=Transaction.DEPOSIT, account=self.cash,
+            amount=1, narration="Newer",
+        )
+
+        response = self.client.post(
+            reverse("transaction_create"),
+            {**self.data, "occurred_at": "2020-05-04T13:27:12"},
+        )
+        entry = Transaction.objects.get(narration="Historical entry")
+        self.assertRedirects(response, reverse("transaction_detail", args=(entry.id,)))
+        self.assertEqual(
+            entry.occurred_at, datetime(2020, 5, 4, 13, 27, 12, tzinfo=datetime_timezone.utc)
+        )
+        self.assertTrue(entry.public_id.startswith("20200504-"))
+        history = self.client.get(reverse("transaction_list"))
+        self.assertEqual(list(history.context["transactions"]), [newer, entry])
+        self.assertContains(history, "2020-05-04 13:27")
+        filtered = self.client.get(
+            reverse("transaction_list"), {"start": "2020-05-04", "end": "2020-05-04"}
+        )
+        self.assertEqual(list(filtered.context["transactions"]), [entry])
+
+    def test_edit_date_and_preserve_unmodified_timestamp_precision(self):
+        original_time = datetime(2021, 7, 8, 9, 10, 11, 123456, tzinfo=datetime_timezone.utc)
+        entry = create_transaction(
+            user=self.user, kind=Transaction.DEPOSIT, account=self.cash,
+            amount=10, narration="Original", occurred_at=original_time,
+        )
+        edit_url = reverse("transaction_edit", args=(entry.id,))
+        page = self.client.get(edit_url)
+        self.assertContains(page, 'value="2021-07-08T09:10:11"')
+
+        response = self.client.post(edit_url, {**self.data, "occurred_at": "2021-07-08T09:10:11"})
+        self.assertRedirects(response, reverse("transaction_detail", args=(entry.id,)))
+        entry.refresh_from_db()
+        self.assertEqual(entry.occurred_at, original_time)
+        public_id = entry.public_id
+
+        response = self.client.post(edit_url, {**self.data, "occurred_at": "2019-01-02T03:04"})
+        self.assertRedirects(response, reverse("transaction_detail", args=(entry.id,)))
+        entry.refresh_from_db()
+        self.assertEqual(
+            entry.occurred_at, datetime(2019, 1, 2, 3, 4, tzinfo=datetime_timezone.utc)
+        )
+        self.assertEqual(entry.public_id, public_id)
+
+    def test_blank_or_missing_date_uses_save_time(self):
+        for date_data in ({}, {"occurred_at": ""}):
+            with self.subTest(date_data=date_data):
+                before = timezone.now()
+                response = self.client.post(
+                    reverse("transaction_create"), {**self.data, **date_data}
+                )
+                after = timezone.now()
+                entry = Transaction.objects.latest("id")
+                self.assertRedirects(response, reverse("transaction_detail", args=(entry.id,)))
+                self.assertLessEqual(before, entry.occurred_at)
+                self.assertLessEqual(entry.occurred_at, after)
+
+        before = timezone.now()
+        response = self.client.post(
+            reverse("transaction_edit", args=(entry.id,)),
+            {**self.data, "occurred_at": ""},
+        )
+        after = timezone.now()
+        self.assertRedirects(response, reverse("transaction_detail", args=(entry.id,)))
+        entry.refresh_from_db()
+        self.assertLessEqual(before, entry.occurred_at)
+        self.assertLessEqual(entry.occurred_at, after)
+
+    def test_invalid_date_is_rejected(self):
+        response = self.client.post(
+            reverse("transaction_create"), {**self.data, "occurred_at": "not a date"}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.context["form"].has_error("occurred_at"))
+        self.assertFalse(Transaction.objects.filter(user=self.user).exists())
 
 
 class ProjectLedgerTests(TestCase):
