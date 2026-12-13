@@ -6,6 +6,7 @@ from .models import (
     InvestmentAccount,
     InvestmentBalanceAccount,
     InvestmentBalanceAdjustment,
+    InvestmentPayout,
     Project,
     ProjectAccount,
     ProjectEntry,
@@ -46,3 +47,4 @@ admin.site.register(ProjectFunding)
 admin.site.register(InvestmentAccount)
 admin.site.register(InvestmentBalanceAccount)
 admin.site.register(InvestmentBalanceAdjustment)
+admin.site.register(InvestmentPayout)

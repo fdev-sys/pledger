@@ -16,22 +16,27 @@
 </div>
 <section class="summary-grid">
   <div class="box"><span>Total value</span><strong>{{ investment.total_value }}</strong></div>
+  <div class="box"><span>Total payouts</span><strong>{{ investment.total_payouts }}</strong></div>
+  <div class="box"><span>Simple return</span><strong>{{ investment.total_return }}</strong></div>
   <div class="box"><span>Accounts</span><strong>{{ investment.account_count }}</strong></div>
 </section>
 <section class="box">
   <h2>Investment accounts</h2>
-  <div class="table-wrap"><table><thead><tr><th>Account</th><th>Reference</th><th>Opening balance</th><th>Current balance</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+  <div class="table-wrap"><table><thead><tr><th>Account</th><th>Reference</th><th>Opening</th><th>Current</th><th>Payouts</th><th>Return</th><th>Status</th><th>Actions</th></tr></thead><tbody>
   {% for account in balance_accounts %}
     <tr>
       <td>{{ account.name }}</td>
       <td>{{ account.reference|default:"-" }}</td>
       <td>{{ account.opening_balance }}</td>
       <td><strong>{{ account.current_balance }}</strong></td>
+      <td>{{ account.total_payouts }}</td>
+      <td>{{ account.total_return }}</td>
       <td>{% if account.active %}Active{% else %}Archived{% endif %}</td>
       <td>
         <div class="actions">
           {% if account.active and investment.active %}
             <a href="{% url 'investment_balance_adjustment_create' investment.id account.id %}">Adjust balance</a>
+            <a href="{% url 'investment_payout_create' investment.id account.id %}">Record payout</a>
             <a href="{% url 'investment_balance_account_edit' investment.id account.id %}">Edit</a>
           {% else %}
             <span class="muted">-</span>
@@ -39,15 +44,29 @@
         </div>
       </td>
     </tr>
-  {% empty %}<tr><td colspan="6">No accounts added yet. Add the high-level accounts whose values you want to track.</td></tr>{% endfor %}
+  {% empty %}<tr><td colspan="8">No accounts added yet. Add the high-level accounts whose values you want to track.</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+<section class="box">
+  <h2>Payout history</h2>
+  <div class="table-wrap"><table><thead><tr><th>Date</th><th>Account</th><th>Type</th><th>Amount</th><th>Narration</th><th>Actions</th></tr></thead><tbody>
+  {% for payout in payouts %}
+    <tr>
+      <td>{{ payout.occurred_at|date:"Y-m-d H:i" }}</td><td>{{ payout.account.name }}</td><td>{{ payout.get_kind_display }}</td><td>{{ payout.amount }}</td><td>{{ payout.narration|default:"-" }}</td>
+      <td><div class="actions"><a href="{% url 'investment_payout_edit' investment.id payout.id %}">Edit</a><form class="inline-form" method="post" action="{% url 'investment_payout_delete' investment.id payout.id %}">{% csrf_token %}<button class="link-button danger-link" type="submit">Delete</button></form></div></td>
+    </tr>
+  {% empty %}<tr><td colspan="6">No payouts recorded yet.</td></tr>{% endfor %}
   </tbody></table></div>
 </section>
 <section class="box">
   <h2>Balance adjustments</h2>
-  <div class="table-wrap"><table><thead><tr><th>Date</th><th>Account</th><th>Adjustment</th><th>Narration</th></tr></thead><tbody>
+  <div class="table-wrap"><table><thead><tr><th>Date</th><th>Account</th><th>Adjustment</th><th>Narration</th><th>Actions</th></tr></thead><tbody>
   {% for adjustment in adjustments %}
-    <tr><td>{{ adjustment.occurred_at|date:"Y-m-d H:i" }}</td><td>{{ adjustment.account.name }}</td><td>{{ adjustment.amount }}</td><td>{{ adjustment.narration }}</td></tr>
-  {% empty %}<tr><td colspan="4">No balance adjustments recorded yet.</td></tr>{% endfor %}
+    <tr>
+      <td>{{ adjustment.occurred_at|date:"Y-m-d H:i" }}</td><td>{{ adjustment.account.name }}</td><td>{{ adjustment.amount }}</td><td>{{ adjustment.narration }}</td>
+      <td><div class="actions"><a href="{% url 'investment_balance_adjustment_edit' investment.id adjustment.id %}">Edit</a><form class="inline-form" method="post" action="{% url 'investment_balance_adjustment_delete' investment.id adjustment.id %}">{% csrf_token %}<button class="link-button danger-link" type="submit">Delete</button></form></div></td>
+    </tr>
+  {% empty %}<tr><td colspan="5">No balance adjustments recorded yet.</td></tr>{% endfor %}
   </tbody></table></div>
 </section>
 {% if investment.active %}

@@ -214,6 +214,8 @@ input[type="checkbox"] { width: 16px; min-height: 16px; height: 16px; accent-col
 .detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 24px; }
 .detail-grid p { padding-bottom: 12px; border-bottom: 1px solid var(--border); }
 .inline-form { display: inline-flex; margin: 0; }
+.danger-link { color: var(--danger); }
+.danger-link:hover { color: var(--danger); }
 .account-danger-zone {
   display: flex;
   align-items: center;

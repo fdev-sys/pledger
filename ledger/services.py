@@ -15,6 +15,7 @@ from .models import (
     Account,
     InvestmentBalanceAccount,
     InvestmentBalanceAdjustment,
+    InvestmentPayout,
     Project,
     ProjectAccount,
     ProjectEntry,
@@ -436,6 +437,65 @@ def record_investment_balance_adjustment(*, account, amount, narration):
     adjustment.full_clean()
     adjustment.save()
     return adjustment
+
+
+@transaction.atomic
+def record_investment_payout(*, account, kind, amount, narration=""):
+    account = InvestmentBalanceAccount.objects.select_for_update().get(pk=account.pk)
+    if not account.active or not account.investment.active:
+        raise ValidationError("Archived investment accounts cannot receive payouts.")
+    amount = Decimal(str(amount))
+    if amount > account.current_balance:
+        raise ValidationError("The payout cannot exceed the account's current balance.")
+    payout = InvestmentPayout(
+        account=account,
+        kind=kind,
+        amount=amount,
+        narration=str(narration).strip(),
+        occurred_at=timezone.now(),
+    )
+    payout.full_clean()
+    payout.save()
+    return payout
+
+
+@transaction.atomic
+def update_investment_balance_adjustment(*, adjustment, amount, narration):
+    adjustment = InvestmentBalanceAdjustment.objects.select_for_update().get(pk=adjustment.pk)
+    account = InvestmentBalanceAccount.objects.select_for_update().get(pk=adjustment.account_id)
+    amount = Decimal(str(amount))
+    if account.current_balance - adjustment.amount + amount < 0:
+        raise ValidationError("This adjustment would make the balance lower than recorded payouts.")
+    adjustment.amount = amount
+    adjustment.narration = str(narration).strip()
+    adjustment.full_clean()
+    adjustment.save(update_fields=("amount", "narration"))
+    return adjustment
+
+
+@transaction.atomic
+def delete_investment_balance_adjustment(*, adjustment):
+    adjustment = InvestmentBalanceAdjustment.objects.select_for_update().get(pk=adjustment.pk)
+    account = InvestmentBalanceAccount.objects.select_for_update().get(pk=adjustment.account_id)
+    if account.current_balance - adjustment.amount < 0:
+        raise ValidationError("This adjustment cannot be deleted because payouts already use its balance.")
+    adjustment.delete()
+
+
+@transaction.atomic
+def update_investment_payout(*, payout, kind, amount, narration=""):
+    payout = InvestmentPayout.objects.select_for_update().get(pk=payout.pk)
+    account = InvestmentBalanceAccount.objects.select_for_update().get(pk=payout.account_id)
+    amount = Decimal(str(amount))
+    available_balance = account.current_balance + payout.amount
+    if amount > available_balance:
+        raise ValidationError("The payout cannot exceed the account's current balance.")
+    payout.kind = kind
+    payout.amount = amount
+    payout.narration = str(narration).strip()
+    payout.full_clean()
+    payout.save(update_fields=("kind", "amount", "narration"))
+    return payout
 
 
 def filtered_transactions(user, filters):

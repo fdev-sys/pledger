@@ -21,6 +21,7 @@ from .models import (
     InvestmentAccount,
     InvestmentBalanceAccount,
     InvestmentBalanceAdjustment,
+    InvestmentPayout,
     Project,
     ProjectAccount,
     ProjectEntry,
@@ -43,6 +44,7 @@ from .services import (
     fund_project,
     ledger_summary,
     record_investment_balance_adjustment,
+    record_investment_payout,
     public_accounts_for_connections,
     respond_to_foreign_transfer,
     safe_attachment_name,
@@ -565,6 +567,49 @@ class InvestmentLedgerTests(TestCase):
         self.assertEqual(self.investment.total_value, Decimal("131500.00"))
         self.assertEqual(self.investment.account_count, 2)
 
+    def test_payout_reduces_balance_and_tracks_simple_return(self):
+        payout = record_investment_payout(
+            account=self.primary,
+            kind=InvestmentPayout.DIVIDEND,
+            amount=Decimal("5000.00"),
+            narration="Quarterly dividend",
+        )
+
+        self.assertEqual(payout.kind, InvestmentPayout.DIVIDEND)
+        self.assertEqual(self.primary.current_balance, Decimal("95000.00"))
+        self.assertEqual(self.primary.total_payouts, Decimal("5000.00"))
+        self.assertEqual(self.primary.total_return, Decimal("0.00"))
+
+        record_investment_balance_adjustment(
+            account=self.primary,
+            amount=Decimal("8000.00"),
+            narration="Market value increase",
+        )
+        self.assertEqual(self.primary.current_balance, Decimal("103000.00"))
+        self.assertEqual(self.primary.total_return, Decimal("8000.00"))
+        self.assertEqual(self.investment.total_payouts, Decimal("5000.00"))
+        self.assertEqual(self.investment.total_return, Decimal("8000.00"))
+
+    def test_non_positive_payout_is_rejected(self):
+        with self.assertRaises(ValidationError):
+            record_investment_payout(
+                account=self.primary,
+                kind=InvestmentPayout.INTEREST,
+                amount=Decimal("0.00"),
+                narration="Invalid payout",
+            )
+        self.assertFalse(InvestmentPayout.objects.exists())
+        self.assertEqual(self.primary.current_balance, Decimal("100000.00"))
+
+        with self.assertRaises(ValidationError):
+            record_investment_payout(
+                account=self.primary,
+                kind=InvestmentPayout.WITHDRAWAL,
+                amount=Decimal("100000.01"),
+                narration="Overdraw",
+            )
+        self.assertFalse(InvestmentPayout.objects.exists())
+
     def test_zero_adjustment_is_rejected_without_changing_balance(self):
         with self.assertRaises(ValidationError):
             record_investment_balance_adjustment(
@@ -574,6 +619,118 @@ class InvestmentLedgerTests(TestCase):
             )
         self.assertFalse(InvestmentBalanceAdjustment.objects.exists())
         self.assertEqual(self.primary.current_balance, Decimal("100000.00"))
+
+    def test_adjustments_and_payouts_can_be_edited_and_deleted(self):
+        adjustment = record_investment_balance_adjustment(
+            account=self.primary,
+            amount=Decimal("8000.00"),
+            narration="Initial increase",
+        )
+        payout = record_investment_payout(
+            account=self.primary,
+            kind=InvestmentPayout.DIVIDEND,
+            amount=Decimal("3000.00"),
+            narration="Initial dividend",
+        )
+        self.client.force_login(self.user)
+
+        adjustment_response = self.client.post(
+            reverse(
+                "investment_balance_adjustment_edit",
+                args=(self.investment.id, adjustment.id),
+            ),
+            {"amount": "10000.00", "narration": "Corrected increase"},
+        )
+        self.assertRedirects(
+            adjustment_response,
+            reverse("investment_detail", args=(self.investment.id,)),
+        )
+        payout_response = self.client.post(
+            reverse("investment_payout_edit", args=(self.investment.id, payout.id)),
+            {
+                "kind": InvestmentPayout.INTEREST,
+                "amount": "4000.00",
+                "narration": "Corrected interest",
+            },
+        )
+        self.assertRedirects(
+            payout_response,
+            reverse("investment_detail", args=(self.investment.id,)),
+        )
+        adjustment.refresh_from_db()
+        payout.refresh_from_db()
+        self.assertEqual(adjustment.amount, Decimal("10000.00"))
+        self.assertEqual(payout.kind, InvestmentPayout.INTEREST)
+        self.assertEqual(payout.amount, Decimal("4000.00"))
+        self.assertEqual(self.primary.current_balance, Decimal("106000.00"))
+        self.assertEqual(self.primary.total_return, Decimal("10000.00"))
+
+        delete_payout = self.client.post(
+            reverse("investment_payout_delete", args=(self.investment.id, payout.id))
+        )
+        delete_adjustment = self.client.post(
+            reverse(
+                "investment_balance_adjustment_delete",
+                args=(self.investment.id, adjustment.id),
+            )
+        )
+        self.assertRedirects(
+            delete_payout,
+            reverse("investment_detail", args=(self.investment.id,)),
+        )
+        self.assertRedirects(
+            delete_adjustment,
+            reverse("investment_detail", args=(self.investment.id,)),
+        )
+        self.assertFalse(InvestmentPayout.objects.filter(pk=payout.id).exists())
+        self.assertFalse(
+            InvestmentBalanceAdjustment.objects.filter(pk=adjustment.id).exists()
+        )
+        self.assertEqual(self.primary.current_balance, Decimal("100000.00"))
+
+    def test_history_edits_are_owner_scoped_and_deletes_require_post(self):
+        adjustment = record_investment_balance_adjustment(
+            account=self.primary,
+            amount=Decimal("100.00"),
+            narration="Owned record",
+        )
+        payout = record_investment_payout(
+            account=self.primary,
+            kind=InvestmentPayout.OTHER,
+            amount=Decimal("50.00"),
+            narration="Owned payout",
+        )
+        other = get_user_model().objects.create_user("history-intruder", password="password")
+        self.client.force_login(other)
+
+        self.assertEqual(
+            self.client.get(
+                reverse(
+                    "investment_balance_adjustment_edit",
+                    args=(self.investment.id, adjustment.id),
+                )
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.post(
+                reverse("investment_payout_delete", args=(self.investment.id, payout.id))
+            ).status_code,
+            404,
+        )
+        self.assertTrue(InvestmentBalanceAdjustment.objects.filter(pk=adjustment.id).exists())
+        self.assertTrue(InvestmentPayout.objects.filter(pk=payout.id).exists())
+
+        self.client.force_login(self.user)
+        self.assertEqual(
+            self.client.get(
+                reverse(
+                    "investment_balance_adjustment_delete",
+                    args=(self.investment.id, adjustment.id),
+                )
+            ).status_code,
+            405,
+        )
 
     def test_investment_pages_are_user_scoped_and_show_simplified_actions(self):
         self.client.force_login(self.user)
@@ -590,6 +747,16 @@ class InvestmentLedgerTests(TestCase):
                 args=(self.investment.id, self.primary.id),
             ),
         )
+        self.assertContains(
+            response,
+            reverse(
+                "investment_payout_create",
+                args=(self.investment.id, self.primary.id),
+            ),
+        )
+        list_response = self.client.get(reverse("investment_list"))
+        self.assertContains(list_response, "Total investments")
+        self.assertContains(list_response, self.investment.total_value)
         self.assertNotContains(response, "Record trade")
         self.assertNotContains(response, "Update valuation")
 

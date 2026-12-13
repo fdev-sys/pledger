@@ -10,6 +10,11 @@
   <a class="{% if active_status == 'archived' %}active{% endif %}" href="{% url 'investment_list' %}?status=archived">Archived</a>
   <a class="{% if active_status == 'all' %}active{% endif %}" href="{% url 'investment_list' %}?status=all">All</a>
 </div>
+<section class="summary-grid">
+  <div class="box"><span>Total investments</span><strong>{{ total_investments }}</strong></div>
+  <div class="box"><span>Total payouts</span><strong>{{ total_payouts }}</strong></div>
+  <div class="box"><span>Simple return</span><strong>{{ total_return }}</strong></div>
+</section>
 <section class="project-grid">
   {% for investment in investment_accounts %}
   <article class="box project-card">
@@ -17,8 +22,8 @@
     <h2><a href="{% url 'investment_detail' investment.id %}">{{ investment.name }}</a></h2>
     <p class="muted">{{ investment.institution }}{% if investment.reference %} · {{ investment.reference }}{% endif %}</p>
     <div class="project-metrics">
-      <div><span>Accounts</span><strong>{{ investment.account_count }}</strong></div>
-      <div><span>Total value</span><strong>{{ investment.total_value }}</strong></div>
+      <div><span>Current value</span><strong>{{ investment.total_value }}</strong></div>
+      <div><span>Payouts / return</span><strong>{{ investment.total_payouts }} / {{ investment.total_return }}</strong></div>
     </div>
     <a class="button secondary" href="{% url 'investment_detail' investment.id %}">Open portfolio</a>
   </article>

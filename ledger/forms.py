@@ -10,6 +10,7 @@ from .models import (
     InvestmentAccount,
     InvestmentBalanceAccount,
     InvestmentBalanceAdjustment,
+    InvestmentPayout,
     Project,
     ProjectAccount,
     AccountOwner,
@@ -283,6 +284,21 @@ class InvestmentBalanceAdjustmentForm(forms.ModelForm):
         }
         help_texts = {
             "amount": "Use a positive amount to increase the balance or a negative amount to decrease it.",
+        }
+
+    def __init__(self, *args, account=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        if account is not None:
+            self.instance.account = account
+
+
+class InvestmentPayoutForm(forms.ModelForm):
+    class Meta:
+        model = InvestmentPayout
+        fields = ("kind", "amount", "narration")
+        widgets = {
+            "amount": forms.NumberInput(attrs={"step": "0.01", "min": "0.01"}),
+            "narration": forms.Textarea(attrs={"rows": 3}),
         }
 
     def __init__(self, *args, account=None, **kwargs):

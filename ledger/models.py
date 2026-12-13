@@ -529,6 +529,14 @@ class InvestmentAccount(models.Model):
         return sum((account.current_balance for account in self.balance_accounts.all()), Decimal("0"))
 
     @property
+    def total_payouts(self):
+        return sum((account.total_payouts for account in self.balance_accounts.all()), Decimal("0"))
+
+    @property
+    def total_return(self):
+        return sum((account.total_return for account in self.balance_accounts.all()), Decimal("0"))
+
+    @property
     def account_count(self):
         return self.balance_accounts.count()
 
@@ -555,9 +563,19 @@ class InvestmentBalanceAccount(models.Model):
         ]
 
     @property
+    def total_payouts(self):
+        return sum((payout.amount for payout in self.payouts.all()), Decimal("0"))
+
+    @property
     def current_balance(self):
-        adjustments = self.adjustments.aggregate(total=Sum("amount"))["total"] or Decimal("0")
-        return self.opening_balance + adjustments
+        adjustments = sum(
+            (adjustment.amount for adjustment in self.adjustments.all()), Decimal("0")
+        )
+        return self.opening_balance + adjustments - self.total_payouts
+
+    @property
+    def total_return(self):
+        return self.current_balance + self.total_payouts - self.opening_balance
 
     def __str__(self):
         return self.name
@@ -581,6 +599,40 @@ class InvestmentBalanceAdjustment(models.Model):
 
         if self.amount == 0:
             raise ValidationError("Adjustment amount cannot be zero.")
+
+
+class InvestmentPayout(models.Model):
+    DIVIDEND = "dividend"
+    INTEREST = "interest"
+    PROFIT = "profit"
+    WITHDRAWAL = "withdrawal"
+    OTHER = "other"
+    KINDS = (
+        (DIVIDEND, "Dividend"),
+        (INTEREST, "Interest"),
+        (PROFIT, "Profit or capital gain"),
+        (WITHDRAWAL, "Principal withdrawal"),
+        (OTHER, "Other payout"),
+    )
+
+    account = models.ForeignKey(
+        InvestmentBalanceAccount, related_name="payouts", on_delete=models.CASCADE
+    )
+    kind = models.CharField(max_length=12, choices=KINDS, default=PROFIT)
+    amount = models.DecimalField(max_digits=18, decimal_places=2)
+    narration = models.CharField(max_length=500, blank=True)
+    occurred_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-occurred_at", "-id")
+
+    def clean(self):
+        super().clean()
+        from django.core.exceptions import ValidationError
+
+        if self.amount <= 0:
+            raise ValidationError("Payout amount must be greater than zero.")
 
 
 class UserPreference(models.Model):

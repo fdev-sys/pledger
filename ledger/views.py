@@ -23,6 +23,7 @@ from .forms import (
     InvestmentAccountForm,
     InvestmentBalanceAccountForm,
     InvestmentBalanceAdjustmentForm,
+    InvestmentPayoutForm,
     OwnerForm,
     PreferenceForm,
     ProfileForm,
@@ -42,6 +43,7 @@ from .models import (
     InvestmentAccount,
     InvestmentBalanceAccount,
     InvestmentBalanceAdjustment,
+    InvestmentPayout,
     Project,
     ProjectAccount,
     ProjectEntry,
@@ -65,6 +67,10 @@ from .services import (
     fund_project,
     ledger_summary,
     record_investment_balance_adjustment,
+    record_investment_payout,
+    delete_investment_balance_adjustment,
+    update_investment_balance_adjustment,
+    update_investment_payout,
     respond_to_foreign_transfer,
     safe_response_content_type,
     send_connection_request,
@@ -266,16 +272,32 @@ def project_export(request, project_id):
 @login_required
 def investment_list(request):
     status = request.GET.get("status", "active")
-    accounts = InvestmentAccount.objects.filter(user=request.user)
+    accounts = InvestmentAccount.objects.filter(user=request.user).prefetch_related(
+        "balance_accounts__adjustments",
+        "balance_accounts__payouts",
+    )
     if status == "archived":
         accounts = accounts.filter(active=False)
     elif status != "all":
         status = "active"
         accounts = accounts.filter(active=True)
+    accounts = list(accounts)
     return render(
         request,
         "ledger/investment_list.html",
-        {"investment_accounts": accounts, "active_status": status},
+        {
+            "investment_accounts": accounts,
+            "active_status": status,
+            "total_investments": sum(
+                (account.total_value for account in accounts), Decimal("0")
+            ),
+            "total_payouts": sum(
+                (account.total_payouts for account in accounts), Decimal("0")
+            ),
+            "total_return": sum(
+                (account.total_return for account in accounts), Decimal("0")
+            ),
+        },
     )
 
 
@@ -323,8 +345,11 @@ def investment_detail(request, investment_id):
     investment = get_object_or_404(
         InvestmentAccount, id=investment_id, user=request.user
     )
-    balance_accounts = investment.balance_accounts.prefetch_related("adjustments")
+    balance_accounts = investment.balance_accounts.prefetch_related("adjustments", "payouts")
     adjustments = InvestmentBalanceAdjustment.objects.filter(
+        account__investment=investment
+    ).select_related("account")[:40]
+    payouts = InvestmentPayout.objects.filter(
         account__investment=investment
     ).select_related("account")[:40]
     return render(
@@ -334,6 +359,7 @@ def investment_detail(request, investment_id):
             "investment": investment,
             "balance_accounts": balance_accounts,
             "adjustments": adjustments,
+            "payouts": payouts,
         },
     )
 
@@ -415,6 +441,129 @@ def investment_balance_adjustment_create(request, investment_id, account_id):
         "ledger/form.html",
         {"form": form, "title": f"Adjust {account.name}"},
     )
+
+
+@login_required
+def investment_balance_adjustment_edit(request, investment_id, adjustment_id):
+    investment = get_object_or_404(
+        InvestmentAccount, id=investment_id, user=request.user
+    )
+    adjustment = get_object_or_404(
+        InvestmentBalanceAdjustment,
+        id=adjustment_id,
+        account__investment=investment,
+    )
+    form = InvestmentBalanceAdjustmentForm(
+        request.POST or None,
+        instance=adjustment,
+        account=adjustment.account,
+    )
+    if request.method == "POST" and form.is_valid():
+        try:
+            update_investment_balance_adjustment(
+                adjustment=adjustment,
+                **form.cleaned_data,
+            )
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            messages.success(request, "Balance adjustment updated.")
+            return redirect("investment_detail", investment_id=investment.id)
+    return render(
+        request,
+        "ledger/form.html",
+        {"form": form, "title": f"Edit adjustment for {adjustment.account.name}"},
+    )
+
+
+@login_required
+@require_POST
+def investment_balance_adjustment_delete(request, investment_id, adjustment_id):
+    investment = get_object_or_404(
+        InvestmentAccount, id=investment_id, user=request.user
+    )
+    adjustment = get_object_or_404(
+        InvestmentBalanceAdjustment,
+        id=adjustment_id,
+        account__investment=investment,
+    )
+    try:
+        delete_investment_balance_adjustment(adjustment=adjustment)
+    except ValidationError as error:
+        messages.error(request, "; ".join(error.messages))
+    else:
+        messages.success(request, "Balance adjustment deleted.")
+    return redirect("investment_detail", investment_id=investment.id)
+
+
+@login_required
+def investment_payout_create(request, investment_id, account_id):
+    investment = get_object_or_404(
+        InvestmentAccount, id=investment_id, user=request.user, active=True
+    )
+    account = get_object_or_404(
+        InvestmentBalanceAccount, id=account_id, investment=investment, active=True
+    )
+    form = InvestmentPayoutForm(request.POST or None, account=account)
+    if request.method == "POST" and form.is_valid():
+        try:
+            record_investment_payout(account=account, **form.cleaned_data)
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            messages.success(request, "Investment payout recorded.")
+            return redirect("investment_detail", investment_id=investment.id)
+    return render(
+        request,
+        "ledger/form.html",
+        {"form": form, "title": f"Record payout for {account.name}"},
+    )
+
+
+@login_required
+def investment_payout_edit(request, investment_id, payout_id):
+    investment = get_object_or_404(
+        InvestmentAccount, id=investment_id, user=request.user
+    )
+    payout = get_object_or_404(
+        InvestmentPayout,
+        id=payout_id,
+        account__investment=investment,
+    )
+    form = InvestmentPayoutForm(
+        request.POST or None,
+        instance=payout,
+        account=payout.account,
+    )
+    if request.method == "POST" and form.is_valid():
+        try:
+            update_investment_payout(payout=payout, **form.cleaned_data)
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            messages.success(request, "Investment payout updated.")
+            return redirect("investment_detail", investment_id=investment.id)
+    return render(
+        request,
+        "ledger/form.html",
+        {"form": form, "title": f"Edit payout for {payout.account.name}"},
+    )
+
+
+@login_required
+@require_POST
+def investment_payout_delete(request, investment_id, payout_id):
+    investment = get_object_or_404(
+        InvestmentAccount, id=investment_id, user=request.user
+    )
+    payout = get_object_or_404(
+        InvestmentPayout,
+        id=payout_id,
+        account__investment=investment,
+    )
+    payout.delete()
+    messages.success(request, "Investment payout deleted.")
+    return redirect("investment_detail", investment_id=investment.id)
 
 
 @login_required
