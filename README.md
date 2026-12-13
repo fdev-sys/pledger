@@ -50,7 +50,9 @@ BLOBs. The source database remains unchanged.
 ## Hosting
 
 Set `DJANGO_SECRET_KEY`, set `DJANGO_DEBUG=0`, and configure
-`DJANGO_ALLOWED_HOSTS` as a comma-separated host list.
+`DJANGO_ALLOWED_HOSTS` as a comma-separated host list. Set
+`DJANGO_CSRF_TRUSTED_ORIGINS` to the comma-separated HTTPS origins that may
+submit forms, for example `https://pledger.wasmer.app`.
 
 When `DB_HOST`, `DB_NAME`, and `DB_USERNAME` are available, Pledger automatically
 uses Django's MySQL backend with UTF-8 (utf8mb4), persistent connections, and the
