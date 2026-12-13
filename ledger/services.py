@@ -512,16 +512,23 @@ def capture_financial_snapshot(
 
     ledger_accounts = list(
         Account.objects.select_for_update()
-        .filter(user=user, id__in=ledger_ids)
+        .filter(user=user, active=True, id__in=ledger_ids)
         .select_related("owner", "group")
     )
     investment_accounts = list(
         InvestmentBalanceAccount.objects.select_for_update()
-        .filter(investment__user=user, id__in=investment_ids)
+        .filter(
+            investment__user=user,
+            active=True,
+            investment__active=True,
+            id__in=investment_ids,
+        )
         .select_related("investment")
         .prefetch_related("adjustments", "payouts")
     )
-    projects = list(Project.objects.select_for_update().filter(user=user, id__in=project_ids))
+    projects = list(
+        Project.objects.select_for_update().filter(user=user, active=True, id__in=project_ids)
+    )
     if {account.id for account in ledger_accounts} != set(ledger_ids):
         raise ValidationError("One or more selected ledger accounts are unavailable.")
     if {account.id for account in investment_accounts} != set(investment_ids):

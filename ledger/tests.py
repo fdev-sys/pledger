@@ -1122,6 +1122,47 @@ class FinancialSnapshotTests(TestCase):
         self.assertContains(invalid, "Select at least one account or project")
         self.assertFalse(FinancialSnapshot.objects.filter(user=self.user).exists())
 
+    def test_archived_sources_are_hidden_and_rejected_by_capture_service(self):
+        self.asset.active = False
+        self.asset.save(update_fields=("active",))
+        self.investment_account.active = False
+        self.investment_account.save(update_fields=("active",))
+        self.project.active = False
+        self.project.save(update_fields=("active",))
+        self.client.force_login(self.user)
+
+        response = self.client.get(reverse("snapshot_create"))
+        self.assertNotContains(response, self.asset.name)
+        self.assertNotContains(response, self.investment_account.name)
+        self.assertNotContains(response, self.project.name)
+
+        for sources in (
+            {"ledger_accounts": [self.asset]},
+            {"investment_accounts": [self.investment_account]},
+            {"projects": [self.project]},
+        ):
+            with self.subTest(sources=sources):
+                with self.assertRaises(ValidationError):
+                    capture_financial_snapshot(
+                        user=self.user,
+                        name="Archived source",
+                        **sources,
+                    )
+        self.assertFalse(FinancialSnapshot.objects.filter(user=self.user).exists())
+
+        self.investment_account.active = True
+        self.investment_account.save(update_fields=("active",))
+        self.investment.active = False
+        self.investment.save(update_fields=("active",))
+        response = self.client.get(reverse("snapshot_create"))
+        self.assertNotContains(response, self.investment_account.name)
+        with self.assertRaises(ValidationError):
+            capture_financial_snapshot(
+                user=self.user,
+                name="Archived parent",
+                investment_accounts=[self.investment_account],
+            )
+
 
 class LegacyImportTests(TestCase):
     def setUp(self):

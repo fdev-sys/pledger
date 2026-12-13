@@ -331,13 +331,13 @@ class FinancialSnapshotForm(forms.Form):
 
     def __init__(self, *args, user=None, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["ledger_accounts"].queryset = Account.objects.filter(user=user).select_related(
-            "owner", "group"
-        )
+        self.fields["ledger_accounts"].queryset = Account.objects.filter(
+            user=user, active=True
+        ).select_related("owner", "group")
         self.fields["investment_accounts"].queryset = InvestmentBalanceAccount.objects.filter(
-            investment__user=user
+            investment__user=user, active=True, investment__active=True
         ).select_related("investment")
-        self.fields["projects"].queryset = Project.objects.filter(user=user)
+        self.fields["projects"].queryset = Project.objects.filter(user=user, active=True)
         self.fields["ledger_accounts"].label_from_instance = (
             lambda account: f"{account.account_code} - {account.name} ({account.account_type})"
         )
