@@ -11,5 +11,17 @@
       <button class="secondary" type="button" onclick="history.back()">Cancel</button>
     </div>
   </form>
+  {% if account and not account.protected %}
+    <div class="account-danger-zone">
+      <div>
+        <h2>Archive account</h2>
+        <p class="muted">Archived accounts remain in history but are hidden from active workflows.</p>
+      </div>
+      <form method="post" action="{% url 'account_archive' account.id %}">
+        {% csrf_token %}
+        <button class="danger" type="submit">Archive account</button>
+      </form>
+    </div>
+  {% endif %}
 </section>
 {% endblock %}

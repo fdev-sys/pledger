@@ -217,6 +217,55 @@ class LedgerServiceTests(TestCase):
             ).exists()
         )
 
+    def test_duplicate_account_code_returns_a_form_error(self):
+        Account.objects.create(
+            user=self.user,
+            account_code="ABL",
+            name="Existing account",
+        )
+        self.client.force_login(self.user)
+
+        response = self.client.post(
+            reverse("account_create"),
+            {
+                "account_code": "abl",
+                "name": "ABL head office",
+                "account_type": Account.PROXY,
+                "opening_deposit": "0",
+                "opening_withdrawal": "0",
+                "owner": "",
+                "group": "",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFormError(
+            response.context["form"],
+            "account_code",
+            "An account with this code already exists.",
+        )
+        self.assertEqual(
+            Account.objects.filter(user=self.user, account_code__iexact="abl").count(),
+            1,
+        )
+
+    def test_account_archive_action_is_on_the_edit_page(self):
+        self.client.force_login(self.user)
+
+        list_response = self.client.get(reverse("account_list"))
+        edit_response = self.client.get(reverse("account_edit", args=(self.bank.id,)))
+
+        self.assertNotContains(list_response, "Archive account")
+        self.assertNotContains(
+            list_response,
+            reverse("account_archive", args=(self.bank.id,)),
+        )
+        self.assertContains(edit_response, "Archive account")
+        self.assertContains(
+            edit_response,
+            reverse("account_archive", args=(self.bank.id,)),
+        )
+
     def test_profile_updates_avatar_email_and_password(self):
         self.client.force_login(self.user)
         profile_response = self.client.post(

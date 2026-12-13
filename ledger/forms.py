@@ -65,6 +65,15 @@ class AccountForm(forms.ModelForm):
             self.fields["name"].disabled = True
             self.fields["account_type"].disabled = True
 
+    def clean_account_code(self):
+        account_code = self.cleaned_data["account_code"].strip().upper()
+        accounts = Account.objects.filter(user=self.instance.user)
+        if self.instance.pk:
+            accounts = accounts.exclude(pk=self.instance.pk)
+        if accounts.filter(account_code__iexact=account_code).exists():
+            raise forms.ValidationError("An account with this code already exists.")
+        return account_code
+
 
 class TransactionForm(forms.Form):
     kind = forms.ChoiceField(choices=Transaction.KINDS)

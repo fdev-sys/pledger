@@ -34,11 +34,6 @@
           <td>{% if account.active %}Active{% else %}Archived{% endif %}</td>
           <td>
             {% if account.active %}<a href="{% url 'account_edit' account.id %}">Edit</a>{% endif %}
-            {% if account.active and not account.protected %}
-              <form class="inline-form" method="post" action="{% url 'account_archive' account.id %}">
-                {% csrf_token %}<button class="link-button" type="submit">Archive</button>
-              </form>
-            {% endif %}
           </td>
         </tr>
       {% empty %}<tr><td colspan="9">No {{ active_status }} accounts found.</td></tr>{% endfor %}

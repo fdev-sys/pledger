@@ -214,6 +214,17 @@ input[type="checkbox"] { width: 16px; min-height: 16px; height: 16px; accent-col
 .detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 24px; }
 .detail-grid p { padding-bottom: 12px; border-bottom: 1px solid var(--border); }
 .inline-form { display: inline-flex; margin: 0; }
+.account-danger-zone {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  border-top: 1px solid var(--border);
+  margin-top: 40px;
+  padding-top: 20px;
+}
+.account-danger-zone h2 { margin-bottom: 3px; }
+.account-danger-zone p { margin: 0; }
 .attachment-list { margin: 16px 0 0; padding-left: 20px; }
 .app-shell { min-height: 100vh; display: grid; grid-template-columns: 232px minmax(0, 1fr); }
 .sidebar {
@@ -306,6 +317,7 @@ nav a.active .nav-mark { border-color: var(--accent); background: var(--accent);
   .page-heading { align-items: flex-start; flex-direction: column; }
   .page-heading .actions { width: 100%; }
   .page-heading .actions .button { flex: 1; }
+  .account-danger-zone { align-items: flex-start; flex-direction: column; }
 }
 @media (max-width: 480px) {
   .summary-grid, .project-grid { grid-template-columns: 1fr; }

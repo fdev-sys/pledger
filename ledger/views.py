@@ -293,9 +293,13 @@ def account_create(request):
     if request.method == "POST" and form.is_valid():
         account = form.save(commit=False)
         account.user = request.user
-        account.save()
-        messages.success(request, "Account created.")
-        return redirect("account_list")
+        try:
+            account.save()
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            messages.success(request, "Account created.")
+            return redirect("account_list")
     return render(request, "ledger/form.html", {"form": form, "title": "Create account"})
 
 
@@ -304,10 +308,18 @@ def account_edit(request, account_id):
     account = get_object_or_404(Account, id=account_id, user=request.user)
     form = AccountForm(request.POST or None, instance=account, user=request.user)
     if request.method == "POST" and form.is_valid():
-        form.save()
-        messages.success(request, "Account updated.")
-        return redirect("account_list")
-    return render(request, "ledger/form.html", {"form": form, "title": "Edit account"})
+        try:
+            form.save()
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            messages.success(request, "Account updated.")
+            return redirect("account_list")
+    return render(
+        request,
+        "ledger/form.html",
+        {"form": form, "title": "Edit account", "account": account},
+    )
 
 
 @login_required
