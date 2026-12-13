@@ -17,7 +17,7 @@
     <h2><a href="{% url 'investment_detail' investment.id %}">{{ investment.name }}</a></h2>
     <p class="muted">{{ investment.institution }}{% if investment.reference %} · {{ investment.reference }}{% endif %}</p>
     <div class="project-metrics">
-      <div><span>Cash</span><strong>{{ investment.available_cash }}</strong></div>
+      <div><span>Accounts</span><strong>{{ investment.account_count }}</strong></div>
       <div><span>Total value</span><strong>{{ investment.total_value }}</strong></div>
     </div>
     <a class="button secondary" href="{% url 'investment_detail' investment.id %}">Open portfolio</a>

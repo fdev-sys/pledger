@@ -525,163 +525,52 @@ class InvestmentAccount(models.Model):
         ]
 
     @property
-    def available_cash(self):
-        movement_total = Decimal("0")
-        for movement in self.cash_movements.all():
-            if movement.kind == InvestmentCashMovement.WITHDRAWAL:
-                movement_total -= movement.amount
-            else:
-                movement_total += movement.amount
-        trade_total = Decimal("0")
-        for trade in self.trades.all():
-            if trade.kind == InvestmentTrade.BUY:
-                trade_total -= trade.gross_amount
-            else:
-                trade_total += trade.net_amount
-        return movement_total + trade_total
-
-    @property
-    def funded_amount(self):
-        return self.cash_movements.filter(
-            kind=InvestmentCashMovement.FUNDING
-        ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
-
-    @property
-    def market_value(self):
-        value = Decimal("0")
-        for instrument in self.instruments.all():
-            if instrument.latest_price is not None:
-                value += instrument.quantity * instrument.latest_price
-        return value
-
-    @property
     def total_value(self):
-        return self.available_cash + self.market_value
+        return sum((account.current_balance for account in self.balance_accounts.all()), Decimal("0"))
+
+    @property
+    def account_count(self):
+        return self.balance_accounts.count()
 
     def __str__(self):
         return f"{self.institution} - {self.name}"
 
 
-class InvestmentInstrument(models.Model):
-    STOCK = "stock"
-    FUND = "fund"
-    COMMODITY = "commodity"
-    ETF = "etf"
-    OTHER = "other"
-    INSTRUMENT_TYPES = (
-        (STOCK, "Stock"),
-        (FUND, "Mutual fund"),
-        (COMMODITY, "Commodity"),
-        (ETF, "ETF"),
-        (OTHER, "Other"),
+class InvestmentBalanceAccount(models.Model):
+    investment = models.ForeignKey(
+        InvestmentAccount, related_name="balance_accounts", on_delete=models.CASCADE
     )
-
-    account = models.ForeignKey(
-        InvestmentAccount, related_name="instruments", on_delete=models.CASCADE
-    )
-    symbol = models.CharField(max_length=40)
     name = models.CharField(max_length=160)
-    instrument_type = models.CharField(max_length=20, choices=INSTRUMENT_TYPES)
+    reference = models.CharField(max_length=100, blank=True)
+    opening_balance = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        ordering = ("symbol",)
+        ordering = ("name",)
         constraints = [
             models.UniqueConstraint(
-                Lower("symbol"), "account", name="unique_instrument_symbol_per_account"
+                Lower("name"), "investment", name="unique_balance_account_name_per_investment"
             )
         ]
 
     @property
-    def quantity(self):
-        buy_quantity = self.trades.filter(kind=InvestmentTrade.BUY).aggregate(
-            total=Sum("quantity")
-        )["total"] or Decimal("0")
-        sell_quantity = self.trades.filter(kind=InvestmentTrade.SELL).aggregate(
-            total=Sum("quantity")
-        )["total"] or Decimal("0")
-        return buy_quantity - sell_quantity
-
-    @property
-    def latest_price(self):
-        valuation = self.valuations.first()
-        return valuation.price if valuation else None
+    def current_balance(self):
+        adjustments = self.adjustments.aggregate(total=Sum("amount"))["total"] or Decimal("0")
+        return self.opening_balance + adjustments
 
     def __str__(self):
-        return f"{self.symbol} - {self.name}"
+        return self.name
 
 
-class InvestmentTrade(models.Model):
-    BUY = "buy"
-    SELL = "sell"
-    KINDS = ((BUY, "Buy"), (SELL, "Sell"))
-
+class InvestmentBalanceAdjustment(models.Model):
     account = models.ForeignKey(
-        InvestmentAccount, related_name="trades", on_delete=models.PROTECT
+        InvestmentBalanceAccount, related_name="adjustments", on_delete=models.CASCADE
     )
-    instrument = models.ForeignKey(
-        InvestmentInstrument, related_name="trades", on_delete=models.PROTECT
-    )
-    kind = models.CharField(max_length=4, choices=KINDS)
-    quantity = models.DecimalField(max_digits=24, decimal_places=8)
-    unit_price = models.DecimalField(max_digits=18, decimal_places=8)
-    fee = models.DecimalField(max_digits=18, decimal_places=2, default=Decimal("0"))
-    narration = models.CharField(max_length=500, blank=True)
-    occurred_at = models.DateTimeField()
-
-    class Meta:
-        ordering = ("-occurred_at", "-id")
-
-    @property
-    def gross_amount(self):
-        return (self.quantity * self.unit_price).quantize(Decimal("0.01")) + self.fee
-
-    @property
-    def net_amount(self):
-        return (self.quantity * self.unit_price).quantize(Decimal("0.01")) - self.fee
-
-    def clean(self):
-        super().clean()
-        from django.core.exceptions import ValidationError
-
-        if self.instrument_id and self.instrument.account_id != self.account_id:
-            raise ValidationError("The instrument must belong to this investment account.")
-        if self.quantity <= 0:
-            raise ValidationError("Trade quantity must be greater than zero.")
-        if self.unit_price <= 0:
-            raise ValidationError("Trade price must be greater than zero.")
-        if self.fee < 0:
-            raise ValidationError("Trade fee cannot be negative.")
-
-
-class InvestmentCashMovement(models.Model):
-    FUNDING = "funding"
-    WITHDRAWAL = "withdrawal"
-    INCOME = "income"
-    KINDS = (
-        (FUNDING, "Funding from ledger"),
-        (WITHDRAWAL, "Withdrawal to ledger"),
-        (INCOME, "Dividend or profit"),
-    )
-
-    account = models.ForeignKey(
-        InvestmentAccount, related_name="cash_movements", on_delete=models.PROTECT
-    )
-    ledger_account = models.ForeignKey(
-        Account, null=True, blank=True, on_delete=models.PROTECT
-    )
-    ledger_transaction = models.OneToOneField(
-        Transaction,
-        related_name="investment_cash_movement",
-        null=True,
-        blank=True,
-        on_delete=models.PROTECT,
-    )
-    kind = models.CharField(max_length=12, choices=KINDS)
     amount = models.DecimalField(max_digits=18, decimal_places=2)
-    fee = models.DecimalField(max_digits=18, decimal_places=2, default=Decimal("0"))
     narration = models.CharField(max_length=500)
     occurred_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ("-occurred_at", "-id")
@@ -690,40 +579,8 @@ class InvestmentCashMovement(models.Model):
         super().clean()
         from django.core.exceptions import ValidationError
 
-        if self.amount <= 0:
-            raise ValidationError("Investment amount must be greater than zero.")
-        if self.fee < 0:
-            raise ValidationError("Investment fee cannot be negative.")
-        if self.kind in (self.FUNDING, self.WITHDRAWAL) and not self.ledger_account_id:
-            raise ValidationError("Choose a ledger account for this investment movement.")
-        if self.ledger_account_id:
-            if self.ledger_account.user_id != self.account.user_id:
-                raise ValidationError("The ledger account must belong to the investment owner.")
-            if self.ledger_account.account_type == Account.PROXY:
-                raise ValidationError("Proxy accounts cannot fund or receive investments.")
-        if self.ledger_transaction_id:
-            if self.ledger_transaction.user_id != self.account.user_id:
-                raise ValidationError("The ledger transaction must belong to the investment owner.")
-            if self.ledger_transaction.account_id != self.ledger_account_id:
-                raise ValidationError("The ledger transaction must use the selected account.")
-
-
-class InvestmentValuation(models.Model):
-    instrument = models.ForeignKey(
-        InvestmentInstrument, related_name="valuations", on_delete=models.CASCADE
-    )
-    price = models.DecimalField(max_digits=18, decimal_places=8)
-    occurred_at = models.DateTimeField()
-
-    class Meta:
-        ordering = ("-occurred_at", "-id")
-
-    def clean(self):
-        super().clean()
-        from django.core.exceptions import ValidationError
-
-        if self.price < 0:
-            raise ValidationError("Valuation price cannot be negative.")
+        if self.amount == 0:
+            raise ValidationError("Adjustment amount cannot be zero.")
 
 
 class UserPreference(models.Model):

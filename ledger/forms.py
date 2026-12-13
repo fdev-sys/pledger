@@ -8,8 +8,8 @@ from .models import (
     Account,
     AccountGroup,
     InvestmentAccount,
-    InvestmentInstrument,
-    InvestmentTrade,
+    InvestmentBalanceAccount,
+    InvestmentBalanceAdjustment,
     Project,
     ProjectAccount,
     AccountOwner,
@@ -249,71 +249,46 @@ class InvestmentAccountForm(forms.ModelForm):
         return name
 
 
-class InvestmentInstrumentForm(forms.ModelForm):
+class InvestmentBalanceAccountForm(forms.ModelForm):
     class Meta:
-        model = InvestmentInstrument
-        fields = ("symbol", "name", "instrument_type")
+        model = InvestmentBalanceAccount
+        fields = ("name", "reference", "opening_balance")
+        widgets = {
+            "opening_balance": forms.NumberInput(attrs={"step": "0.01"}),
+        }
+
+    def __init__(self, *args, investment=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.investment = investment
+        if investment is not None:
+            self.instance.investment = investment
+
+    def clean_name(self):
+        name = self.cleaned_data["name"].strip()
+        accounts = InvestmentBalanceAccount.objects.filter(investment=self.investment)
+        if self.instance.pk:
+            accounts = accounts.exclude(pk=self.instance.pk)
+        if accounts.filter(name__iexact=name).exists():
+            raise forms.ValidationError("An account with this name already exists here.")
+        return name
+
+
+class InvestmentBalanceAdjustmentForm(forms.ModelForm):
+    class Meta:
+        model = InvestmentBalanceAdjustment
+        fields = ("amount", "narration")
+        widgets = {
+            "amount": forms.NumberInput(attrs={"step": "0.01"}),
+            "narration": forms.Textarea(attrs={"rows": 3}),
+        }
+        help_texts = {
+            "amount": "Use a positive amount to increase the balance or a negative amount to decrease it.",
+        }
 
     def __init__(self, *args, account=None, **kwargs):
         super().__init__(*args, **kwargs)
-        self.account = account
         if account is not None:
             self.instance.account = account
-
-    def clean_symbol(self):
-        symbol = self.cleaned_data["symbol"].strip().upper()
-        instruments = InvestmentInstrument.objects.filter(account=self.account)
-        if self.instance.pk:
-            instruments = instruments.exclude(pk=self.instance.pk)
-        if instruments.filter(symbol__iexact=symbol).exists():
-            raise forms.ValidationError("This instrument symbol already exists in the account.")
-        return symbol
-
-
-class InvestmentLedgerMovementForm(forms.Form):
-    ledger_account = forms.ModelChoiceField(queryset=Account.objects.none())
-    amount = forms.DecimalField(max_digits=18, decimal_places=2, min_value=0.01)
-    fee = forms.DecimalField(max_digits=18, decimal_places=2, min_value=0, initial=0)
-    narration = forms.CharField(max_length=500, widget=forms.Textarea(attrs={"rows": 3}))
-
-    def __init__(self, *args, user=None, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.fields["ledger_account"].queryset = Account.objects.filter(
-            user=user, active=True
-        ).exclude(account_type=Account.PROXY)
-
-
-class InvestmentIncomeForm(forms.Form):
-    amount = forms.DecimalField(max_digits=18, decimal_places=2, min_value=0.01)
-    narration = forms.CharField(max_length=500, widget=forms.Textarea(attrs={"rows": 3}))
-
-
-class InvestmentTradeForm(forms.Form):
-    instrument = forms.ModelChoiceField(queryset=InvestmentInstrument.objects.none())
-    kind = forms.ChoiceField(choices=InvestmentTrade.KINDS)
-    quantity = forms.DecimalField(max_digits=24, decimal_places=8, min_value=0.00000001)
-    unit_price = forms.DecimalField(max_digits=18, decimal_places=8, min_value=0.00000001)
-    fee = forms.DecimalField(max_digits=18, decimal_places=2, min_value=0, initial=0)
-    narration = forms.CharField(
-        max_length=500, required=False, widget=forms.Textarea(attrs={"rows": 3})
-    )
-
-    def __init__(self, *args, account=None, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.fields["instrument"].queryset = InvestmentInstrument.objects.filter(
-            account=account
-        )
-
-
-class InvestmentValuationForm(forms.Form):
-    instrument = forms.ModelChoiceField(queryset=InvestmentInstrument.objects.none())
-    price = forms.DecimalField(max_digits=18, decimal_places=8, min_value=0)
-
-    def __init__(self, *args, account=None, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.fields["instrument"].queryset = InvestmentInstrument.objects.filter(
-            account=account
-        )
 
 
 class ProfileForm(forms.Form):

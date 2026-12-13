@@ -24,6 +24,7 @@ Open `http://127.0.0.1:8000/`. A normal account can also be created at `/signup/
 - Public accounts visible only to accepted connections
 - Pending inter-user transfers with recipient approval
 - Project ledgers, dedicated vendor/sub-accounts, protected funding, and internal transfers
+- Simplified investment portfolios with multiple balance accounts and signed balance adjustments
 - Local, inter-user, and all transaction history scopes
 - Profile icons, email/name settings, and secure password changes
 - CSV exports and per-user balance privacy controls

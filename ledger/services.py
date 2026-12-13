@@ -13,11 +13,8 @@ from django.utils import timezone
 
 from .models import (
     Account,
-    InvestmentAccount,
-    InvestmentCashMovement,
-    InvestmentInstrument,
-    InvestmentTrade,
-    InvestmentValuation,
+    InvestmentBalanceAccount,
+    InvestmentBalanceAdjustment,
     Project,
     ProjectAccount,
     ProjectEntry,
@@ -426,160 +423,19 @@ def create_project_entry(*, project, source_account, destination_account, amount
 
 
 @transaction.atomic
-def fund_investment(*, account, ledger_account, amount, narration, fee=0):
-    account = InvestmentAccount.objects.select_for_update().get(pk=account.pk)
-    ledger_account = Account.objects.select_for_update().get(pk=ledger_account.pk)
-    amount = Decimal(str(amount))
-    fee = Decimal(str(fee or 0))
-    if not account.active:
-        raise ValidationError("Archived investment accounts cannot receive funds.")
-    if ledger_account.user_id != account.user_id:
-        raise ValidationError("Choose a ledger account owned by the investment owner.")
-    if not ledger_account.active:
-        raise ValidationError("Archived ledger accounts cannot fund investments.")
-    if ledger_account.account_type == Account.PROXY:
-        raise ValidationError("Proxy accounts cannot fund investments.")
-    if amount <= 0 or fee < 0:
-        raise ValidationError("Funding amount must be positive and fee cannot be negative.")
-    occurred_at = timezone.now()
-    ledger_transaction = Transaction(
-        user=account.user,
-        public_id=public_transaction_id(occurred_at),
-        kind=Transaction.WITHDRAWAL,
-        occurred_at=occurred_at,
-        amount=amount,
-        fee=fee,
-        narration=str(narration).strip(),
-        label="general",
-        account=ledger_account,
-    )
-    ledger_transaction.full_clean()
-    ledger_transaction.save()
-    movement = InvestmentCashMovement(
+def record_investment_balance_adjustment(*, account, amount, narration):
+    account = InvestmentBalanceAccount.objects.select_for_update().get(pk=account.pk)
+    if not account.active or not account.investment.active:
+        raise ValidationError("Archived investment accounts cannot receive adjustments.")
+    adjustment = InvestmentBalanceAdjustment(
         account=account,
-        ledger_account=ledger_account,
-        ledger_transaction=ledger_transaction,
-        kind=InvestmentCashMovement.FUNDING,
-        amount=amount,
-        fee=fee,
-        narration=ledger_transaction.narration,
-        occurred_at=occurred_at,
-    )
-    movement.full_clean()
-    movement.save()
-    return movement
-
-
-@transaction.atomic
-def withdraw_investment(*, account, ledger_account, amount, narration, fee=0):
-    account = InvestmentAccount.objects.select_for_update().get(pk=account.pk)
-    ledger_account = Account.objects.select_for_update().get(pk=ledger_account.pk)
-    amount = Decimal(str(amount))
-    fee = Decimal(str(fee or 0))
-    if not account.active:
-        raise ValidationError("Archived investment accounts cannot send funds.")
-    if ledger_account.user_id != account.user_id:
-        raise ValidationError("Choose a ledger account owned by the investment owner.")
-    if not ledger_account.active:
-        raise ValidationError("Archived ledger accounts cannot receive investment withdrawals.")
-    if ledger_account.account_type == Account.PROXY:
-        raise ValidationError("Proxy accounts cannot receive investment withdrawals.")
-    if amount <= 0 or fee < 0:
-        raise ValidationError("Withdrawal amount must be positive and fee cannot be negative.")
-    if amount > account.available_cash:
-        raise ValidationError("The investment account has insufficient available cash.")
-    occurred_at = timezone.now()
-    ledger_transaction = Transaction(
-        user=account.user,
-        public_id=public_transaction_id(occurred_at),
-        kind=Transaction.DEPOSIT,
-        occurred_at=occurred_at,
-        amount=amount,
-        fee=fee,
-        narration=str(narration).strip(),
-        label="general",
-        account=ledger_account,
-    )
-    ledger_transaction.full_clean()
-    ledger_transaction.save()
-    movement = InvestmentCashMovement(
-        account=account,
-        ledger_account=ledger_account,
-        ledger_transaction=ledger_transaction,
-        kind=InvestmentCashMovement.WITHDRAWAL,
-        amount=amount,
-        fee=fee,
-        narration=ledger_transaction.narration,
-        occurred_at=occurred_at,
-    )
-    movement.full_clean()
-    movement.save()
-    return movement
-
-
-@transaction.atomic
-def record_investment_income(*, account, amount, narration):
-    account = InvestmentAccount.objects.select_for_update().get(pk=account.pk)
-    amount = Decimal(str(amount))
-    if not account.active:
-        raise ValidationError("Archived investment accounts cannot receive income.")
-    movement = InvestmentCashMovement(
-        account=account,
-        kind=InvestmentCashMovement.INCOME,
-        amount=amount,
+        amount=Decimal(str(amount)),
         narration=str(narration).strip(),
         occurred_at=timezone.now(),
     )
-    movement.full_clean()
-    movement.save()
-    return movement
-
-
-@transaction.atomic
-def record_investment_trade(
-    *, account, instrument, kind, quantity, unit_price, narration="", fee=0
-):
-    account = InvestmentAccount.objects.select_for_update().get(pk=account.pk)
-    instrument = InvestmentInstrument.objects.select_for_update().get(pk=instrument.pk)
-    quantity = Decimal(str(quantity))
-    unit_price = Decimal(str(unit_price))
-    fee = Decimal(str(fee or 0))
-    if not account.active:
-        raise ValidationError("Archived investment accounts cannot record trades.")
-    if instrument.account_id != account.id:
-        raise ValidationError("The instrument belongs to a different investment account.")
-    trade = InvestmentTrade(
-        account=account,
-        instrument=instrument,
-        kind=kind,
-        quantity=quantity,
-        unit_price=unit_price,
-        fee=fee,
-        narration=str(narration).strip(),
-        occurred_at=timezone.now(),
-    )
-    trade.full_clean()
-    if kind == InvestmentTrade.BUY and trade.gross_amount > account.available_cash:
-        raise ValidationError("The investment account has insufficient available cash.")
-    if kind == InvestmentTrade.SELL and quantity > instrument.quantity:
-        raise ValidationError("The investment account does not hold enough units to sell.")
-    trade.save()
-    return trade
-
-
-@transaction.atomic
-def record_investment_valuation(*, instrument, price):
-    instrument = InvestmentInstrument.objects.select_for_update().get(pk=instrument.pk)
-    if not instrument.account.active:
-        raise ValidationError("Archived investment accounts cannot be valued.")
-    valuation = InvestmentValuation(
-        instrument=instrument,
-        price=Decimal(str(price)),
-        occurred_at=timezone.now(),
-    )
-    valuation.full_clean()
-    valuation.save()
-    return valuation
+    adjustment.full_clean()
+    adjustment.save()
+    return adjustment
 
 
 def filtered_transactions(user, filters):

@@ -9,62 +9,50 @@
   </div>
   <div class="actions">
     {% if investment.active %}
-      <a class="button" href="{% url 'investment_fund' investment.id %}">Fund account</a>
-      <a class="button secondary" href="{% url 'investment_withdraw' investment.id %}">Withdraw</a>
-      <a class="button secondary" href="{% url 'investment_edit' investment.id %}">Edit account</a>
+      <a class="button" href="{% url 'investment_balance_account_create' investment.id %}">Add account</a>
+      <a class="button secondary" href="{% url 'investment_edit' investment.id %}">Edit investment</a>
     {% endif %}
   </div>
 </div>
 <section class="summary-grid">
-  <div class="box"><span>Available cash</span><strong>{{ investment.available_cash }}</strong></div>
-  <div class="box"><span>Holdings value</span><strong>{{ investment.market_value }}</strong></div>
   <div class="box"><span>Total value</span><strong>{{ investment.total_value }}</strong></div>
-  <div class="box"><span>Total funded</span><strong>{{ investment.funded_amount }}</strong></div>
+  <div class="box"><span>Accounts</span><strong>{{ investment.account_count }}</strong></div>
 </section>
 <section class="box">
-  <div class="page-heading">
-    <h2>Holdings</h2>
-    {% if investment.active %}
-      <div class="actions">
-        <a class="button secondary" href="{% url 'investment_instrument_create' investment.id %}">Add instrument</a>
-        <a class="button secondary" href="{% url 'investment_trade_create' investment.id %}">Record trade</a>
-        <a class="button secondary" href="{% url 'investment_valuation_create' investment.id %}">Update valuation</a>
-      </div>
-    {% endif %}
-  </div>
-  <div class="table-wrap"><table><thead><tr><th>Symbol</th><th>Name</th><th>Type</th><th>Quantity</th><th>Latest price</th></tr></thead><tbody>
-  {% for instrument in instruments %}
-    <tr><td>{{ instrument.symbol }}</td><td>{{ instrument.name }}</td><td>{{ instrument.get_instrument_type_display }}</td><td>{{ instrument.quantity }}</td><td>{{ instrument.latest_price|default:"-" }}</td></tr>
-  {% empty %}<tr><td colspan="5">No instruments added yet.</td></tr>{% endfor %}
+  <h2>Investment accounts</h2>
+  <div class="table-wrap"><table><thead><tr><th>Account</th><th>Reference</th><th>Opening balance</th><th>Current balance</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+  {% for account in balance_accounts %}
+    <tr>
+      <td>{{ account.name }}</td>
+      <td>{{ account.reference|default:"-" }}</td>
+      <td>{{ account.opening_balance }}</td>
+      <td><strong>{{ account.current_balance }}</strong></td>
+      <td>{% if account.active %}Active{% else %}Archived{% endif %}</td>
+      <td>
+        <div class="actions">
+          {% if account.active and investment.active %}
+            <a href="{% url 'investment_balance_adjustment_create' investment.id account.id %}">Adjust balance</a>
+            <a href="{% url 'investment_balance_account_edit' investment.id account.id %}">Edit</a>
+          {% else %}
+            <span class="muted">-</span>
+          {% endif %}
+        </div>
+      </td>
+    </tr>
+  {% empty %}<tr><td colspan="6">No accounts added yet. Add the high-level accounts whose values you want to track.</td></tr>{% endfor %}
   </tbody></table></div>
 </section>
 <section class="box">
-  <div class="page-heading"><h2>Cash activity</h2>{% if investment.active %}<a class="button secondary" href="{% url 'investment_income_create' investment.id %}">Record income</a>{% endif %}</div>
-  <div class="table-wrap"><table><thead><tr><th>Date</th><th>Kind</th><th>Ledger account</th><th>Amount</th><th>Fee</th><th>Narration</th></tr></thead><tbody>
-  {% for movement in movements %}
-    <tr><td>{{ movement.occurred_at|date:"Y-m-d H:i" }}</td><td>{{ movement.get_kind_display }}</td><td>{{ movement.ledger_account|default:"-" }}</td><td>{{ movement.amount }}</td><td>{{ movement.fee }}</td><td>{{ movement.narration }}</td></tr>
-  {% empty %}<tr><td colspan="6">No investment cash activity yet.</td></tr>{% endfor %}
-  </tbody></table></div>
-</section>
-<section class="box">
-  <h2>Trades</h2>
-  <div class="table-wrap"><table><thead><tr><th>Date</th><th>Side</th><th>Instrument</th><th>Quantity</th><th>Price</th><th>Fee</th><th>Cash effect</th></tr></thead><tbody>
-  {% for trade in trades %}
-    <tr><td>{{ trade.occurred_at|date:"Y-m-d H:i" }}</td><td>{{ trade.get_kind_display }}</td><td>{{ trade.instrument.symbol }}</td><td>{{ trade.quantity }}</td><td>{{ trade.unit_price }}</td><td>{{ trade.fee }}</td><td>{% if trade.kind == 'buy' %}-{{ trade.gross_amount }}{% else %}{{ trade.net_amount }}{% endif %}</td></tr>
-  {% empty %}<tr><td colspan="7">No trades recorded yet.</td></tr>{% endfor %}
-  </tbody></table></div>
-</section>
-<section class="box">
-  <h2>Valuation history</h2>
-  <div class="table-wrap"><table><thead><tr><th>Date</th><th>Instrument</th><th>Price</th></tr></thead><tbody>
-  {% for valuation in valuations %}
-    <tr><td>{{ valuation.occurred_at|date:"Y-m-d H:i" }}</td><td>{{ valuation.instrument.symbol }}</td><td>{{ valuation.price }}</td></tr>
-  {% empty %}<tr><td colspan="3">No valuations recorded yet.</td></tr>{% endfor %}
+  <h2>Balance adjustments</h2>
+  <div class="table-wrap"><table><thead><tr><th>Date</th><th>Account</th><th>Adjustment</th><th>Narration</th></tr></thead><tbody>
+  {% for adjustment in adjustments %}
+    <tr><td>{{ adjustment.occurred_at|date:"Y-m-d H:i" }}</td><td>{{ adjustment.account.name }}</td><td>{{ adjustment.amount }}</td><td>{{ adjustment.narration }}</td></tr>
+  {% empty %}<tr><td colspan="4">No balance adjustments recorded yet.</td></tr>{% endfor %}
   </tbody></table></div>
 </section>
 {% if investment.active %}
   <div class="account-danger-zone">
-    <div><h2>Archive investment account</h2><p class="muted">All cash must be withdrawn and all positions closed first.</p></div>
+    <div><h2>Archive investment</h2><p class="muted">Archived investments and their balance history remain available in the archived view.</p></div>
     <form method="post" action="{% url 'investment_archive' investment.id %}">{% csrf_token %}<button class="danger" type="submit">Archive investment</button></form>
   </div>
 {% endif %}

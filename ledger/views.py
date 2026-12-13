@@ -21,11 +21,8 @@ from .forms import (
     ConnectionRequestForm,
     GroupForm,
     InvestmentAccountForm,
-    InvestmentIncomeForm,
-    InvestmentInstrumentForm,
-    InvestmentLedgerMovementForm,
-    InvestmentTradeForm,
-    InvestmentValuationForm,
+    InvestmentBalanceAccountForm,
+    InvestmentBalanceAdjustmentForm,
     OwnerForm,
     PreferenceForm,
     ProfileForm,
@@ -43,10 +40,8 @@ from .models import (
     AccountGroup,
     AccountOwner,
     InvestmentAccount,
-    InvestmentCashMovement,
-    InvestmentInstrument,
-    InvestmentTrade,
-    InvestmentValuation,
+    InvestmentBalanceAccount,
+    InvestmentBalanceAdjustment,
     Project,
     ProjectAccount,
     ProjectEntry,
@@ -67,17 +62,13 @@ from .services import (
     create_project_entry,
     ensure_user_setup,
     filtered_transactions,
-    fund_investment,
     fund_project,
     ledger_summary,
-    record_investment_income,
-    record_investment_trade,
-    record_investment_valuation,
+    record_investment_balance_adjustment,
     respond_to_foreign_transfer,
     safe_response_content_type,
     send_connection_request,
     unblock_user,
-    withdraw_investment,
     update_transaction,
 )
 
@@ -329,166 +320,128 @@ def investment_edit(request, investment_id):
 
 @login_required
 def investment_detail(request, investment_id):
-    account = get_object_or_404(
+    investment = get_object_or_404(
         InvestmentAccount, id=investment_id, user=request.user
     )
-    instruments = InvestmentInstrument.objects.filter(account=account).prefetch_related(
-        "trades", "valuations"
-    )
-    movements = InvestmentCashMovement.objects.filter(account=account).select_related(
-        "ledger_account"
-    )[:30]
-    trades = InvestmentTrade.objects.filter(account=account).select_related("instrument")[:30]
-    valuations = InvestmentValuation.objects.filter(
-        instrument__account=account
-    ).select_related("instrument")[:30]
+    balance_accounts = investment.balance_accounts.prefetch_related("adjustments")
+    adjustments = InvestmentBalanceAdjustment.objects.filter(
+        account__investment=investment
+    ).select_related("account")[:40]
     return render(
         request,
         "ledger/investment_detail.html",
         {
-            "investment": account,
-            "instruments": instruments,
-            "movements": movements,
-            "trades": trades,
-            "valuations": valuations,
+            "investment": investment,
+            "balance_accounts": balance_accounts,
+            "adjustments": adjustments,
         },
     )
 
 
 @login_required
-def investment_instrument_create(request, investment_id):
-    account = get_object_or_404(
+def investment_balance_account_create(request, investment_id):
+    investment = get_object_or_404(
         InvestmentAccount, id=investment_id, user=request.user, active=True
     )
-    form = InvestmentInstrumentForm(request.POST or None, account=account)
+    form = InvestmentBalanceAccountForm(request.POST or None, investment=investment)
     if request.method == "POST" and form.is_valid():
         try:
             form.save()
         except ValidationError as error:
             form.add_error(None, error)
         else:
-            messages.success(request, "Investment instrument created.")
-            return redirect("investment_detail", investment_id=account.id)
+            messages.success(request, "Investment account added.")
+            return redirect("investment_detail", investment_id=investment.id)
     return render(
         request,
         "ledger/form.html",
-        {"form": form, "title": f"Add instrument to {account.name}"},
+        {"form": form, "title": f"Add account to {investment.name}"},
     )
 
 
-def _investment_ledger_movement_view(request, investment_id, withdrawal=False):
+@login_required
+def investment_balance_account_edit(request, investment_id, account_id):
+    investment = get_object_or_404(
+        InvestmentAccount, id=investment_id, user=request.user
+    )
     account = get_object_or_404(
-        InvestmentAccount, id=investment_id, user=request.user, active=True
+        InvestmentBalanceAccount, id=account_id, investment=investment
     )
-    form = InvestmentLedgerMovementForm(request.POST or None, user=request.user)
+    form = InvestmentBalanceAccountForm(
+        request.POST or None, instance=account, investment=investment
+    )
     if request.method == "POST" and form.is_valid():
-        operation = withdraw_investment if withdrawal else fund_investment
         try:
-            operation(account=account, **form.cleaned_data)
+            form.save()
         except ValidationError as error:
             form.add_error(None, error)
         else:
-            messages.success(
-                request,
-                "Investment withdrawal completed." if withdrawal else "Investment funded.",
+            messages.success(request, "Investment account updated.")
+            return redirect("investment_detail", investment_id=investment.id)
+    return render(
+        request,
+        "ledger/form.html",
+        {
+            "form": form,
+            "title": f"Edit {account.name}",
+            "balance_account": account,
+            "archive_balance_account": True,
+        },
+    )
+
+
+@login_required
+def investment_balance_adjustment_create(request, investment_id, account_id):
+    investment = get_object_or_404(
+        InvestmentAccount, id=investment_id, user=request.user, active=True
+    )
+    account = get_object_or_404(
+        InvestmentBalanceAccount, id=account_id, investment=investment, active=True
+    )
+    form = InvestmentBalanceAdjustmentForm(request.POST or None, account=account)
+    if request.method == "POST" and form.is_valid():
+        try:
+            record_investment_balance_adjustment(
+                account=account,
+                **form.cleaned_data,
             )
-            return redirect("investment_detail", investment_id=account.id)
-    action = "Withdraw from" if withdrawal else "Fund"
-    return render(
-        request,
-        "ledger/form.html",
-        {"form": form, "title": f"{action} {account.name}"},
-    )
-
-
-@login_required
-def investment_fund(request, investment_id):
-    return _investment_ledger_movement_view(request, investment_id)
-
-
-@login_required
-def investment_withdraw(request, investment_id):
-    return _investment_ledger_movement_view(request, investment_id, withdrawal=True)
-
-
-@login_required
-def investment_income_create(request, investment_id):
-    account = get_object_or_404(
-        InvestmentAccount, id=investment_id, user=request.user, active=True
-    )
-    form = InvestmentIncomeForm(request.POST or None)
-    if request.method == "POST" and form.is_valid():
-        try:
-            record_investment_income(account=account, **form.cleaned_data)
         except ValidationError as error:
             form.add_error(None, error)
         else:
-            messages.success(request, "Investment income recorded.")
-            return redirect("investment_detail", investment_id=account.id)
+            messages.success(request, "Balance adjusted.")
+            return redirect("investment_detail", investment_id=investment.id)
     return render(
         request,
         "ledger/form.html",
-        {"form": form, "title": f"Record income for {account.name}"},
-    )
-
-
-@login_required
-def investment_trade_create(request, investment_id):
-    account = get_object_or_404(
-        InvestmentAccount, id=investment_id, user=request.user, active=True
-    )
-    form = InvestmentTradeForm(request.POST or None, account=account)
-    if request.method == "POST" and form.is_valid():
-        try:
-            record_investment_trade(account=account, **form.cleaned_data)
-        except ValidationError as error:
-            form.add_error(None, error)
-        else:
-            messages.success(request, "Investment trade recorded.")
-            return redirect("investment_detail", investment_id=account.id)
-    return render(
-        request,
-        "ledger/form.html",
-        {"form": form, "title": f"Record trade for {account.name}"},
-    )
-
-
-@login_required
-def investment_valuation_create(request, investment_id):
-    account = get_object_or_404(
-        InvestmentAccount, id=investment_id, user=request.user, active=True
-    )
-    form = InvestmentValuationForm(request.POST or None, account=account)
-    if request.method == "POST" and form.is_valid():
-        try:
-            record_investment_valuation(**form.cleaned_data)
-        except ValidationError as error:
-            form.add_error(None, error)
-        else:
-            messages.success(request, "Investment valuation updated.")
-            return redirect("investment_detail", investment_id=account.id)
-    return render(
-        request,
-        "ledger/form.html",
-        {"form": form, "title": f"Update valuation for {account.name}"},
+        {"form": form, "title": f"Adjust {account.name}"},
     )
 
 
 @login_required
 @require_POST
-def investment_archive(request, investment_id):
-    account = get_object_or_404(
+def investment_balance_account_archive(request, investment_id, account_id):
+    investment = get_object_or_404(
         InvestmentAccount, id=investment_id, user=request.user
     )
-    if account.available_cash != Decimal("0"):
-        messages.error(request, "Withdraw all available cash before archiving this investment.")
-    elif any(instrument.quantity != 0 for instrument in account.instruments.all()):
-        messages.error(request, "Sell all holdings before archiving this investment.")
-    else:
-        account.active = False
-        account.save(update_fields=("active",))
-        messages.success(request, "Investment account archived.")
-    return redirect("investment_detail", investment_id=account.id)
+    account = get_object_or_404(
+        InvestmentBalanceAccount, id=account_id, investment=investment
+    )
+    account.active = False
+    account.save(update_fields=("active",))
+    messages.success(request, "Investment account archived.")
+    return redirect("investment_detail", investment_id=investment.id)
+
+
+@login_required
+@require_POST
+def investment_archive(request, investment_id):
+    investment = get_object_or_404(
+        InvestmentAccount, id=investment_id, user=request.user
+    )
+    investment.active = False
+    investment.save(update_fields=("active",))
+    messages.success(request, "Investment archived.")
+    return redirect("investment_list")
 
 
 @login_required
@@ -844,9 +797,6 @@ def transaction_edit(request, entry_id):
     if ProjectFunding.objects.filter(source_transaction=entry).exists():
         messages.error(request, "Project funding transactions are managed from the project ledger.")
         return redirect("transaction_detail", entry_id=entry.id)
-    if InvestmentCashMovement.objects.filter(ledger_transaction=entry).exists():
-        messages.error(request, "Investment transactions are managed from the investment ledger.")
-        return redirect("transaction_detail", entry_id=entry.id)
     initial = {
         "kind": entry.kind,
         "account": entry.account,
@@ -909,9 +859,6 @@ def transaction_delete(request, entry_id):
         return redirect("transaction_detail", entry_id=entry.id)
     if ProjectFunding.objects.filter(source_transaction=entry).exists():
         messages.error(request, "Project funding transactions cannot be deleted independently.")
-        return redirect("transaction_detail", entry_id=entry.id)
-    if InvestmentCashMovement.objects.filter(ledger_transaction=entry).exists():
-        messages.error(request, "Investment transactions cannot be deleted independently.")
         return redirect("transaction_detail", entry_id=entry.id)
     key = entry.transfer.public_id if entry.transfer_id else entry.public_id
     TransactionAttachment.objects.filter(user=request.user, transaction_key=key).delete()

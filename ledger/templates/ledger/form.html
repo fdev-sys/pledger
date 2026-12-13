@@ -23,5 +23,17 @@
       </form>
     </div>
   {% endif %}
+  {% if archive_balance_account and balance_account.active %}
+    <div class="account-danger-zone">
+      <div>
+        <h2>Archive investment account</h2>
+        <p class="muted">Its balance and adjustment history remain included in the investment total.</p>
+      </div>
+      <form method="post" action="{% url 'investment_balance_account_archive' balance_account.investment_id balance_account.id %}">
+        {% csrf_token %}
+        <button class="danger" type="submit">Archive account</button>
+      </form>
+    </div>
+  {% endif %}
 </section>
 {% endblock %}
