@@ -16,6 +16,7 @@
         <span class="nav-label">Workspace</span>
         <a class="{% if request.resolver_match.url_name == 'dashboard' %}active{% endif %}" href="{% url 'dashboard' %}"><span class="nav-mark">D</span>Dashboard</a>
         <a class="{% if 'account_' in request.resolver_match.url_name %}active{% endif %}" href="{% url 'account_list' %}"><span class="nav-mark">A</span>Accounts</a>
+        <a class="{% if 'investment_' in request.resolver_match.url_name %}active{% endif %}" href="{% url 'investment_list' %}"><span class="nav-mark">I</span>Investments</a>
         <a class="{% if 'project_' in request.resolver_match.url_name %}active{% endif %}" href="{% url 'project_list' %}"><span class="nav-mark">P</span>Projects</a>
         <a class="{% if request.resolver_match.url_name == 'hierarchy' or 'owner_' in request.resolver_match.url_name or 'group_' in request.resolver_match.url_name %}active{% endif %}" href="{% url 'hierarchy' %}"><span class="nav-mark">O</span>Owners and groups</a>
         <a class="{% if request.resolver_match.url_name == 'transaction_list' or request.resolver_match.url_name == 'transaction_create' or request.resolver_match.url_name == 'transaction_edit' or request.resolver_match.url_name == 'transaction_detail' %}active{% endif %}" href="{% url 'transaction_list' %}"><span class="nav-mark">T</span>Transactions</a>

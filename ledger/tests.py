@@ -18,6 +18,10 @@ from .models import (
     Account,
     AccountGroup,
     AccountOwner,
+    InvestmentAccount,
+    InvestmentCashMovement,
+    InvestmentInstrument,
+    InvestmentTrade,
     Project,
     ProjectAccount,
     ProjectEntry,
@@ -37,13 +41,17 @@ from .services import (
     decide_connection,
     ensure_user_setup,
     filtered_transactions,
+    fund_investment,
     fund_project,
     ledger_summary,
+    record_investment_trade,
+    record_investment_valuation,
     public_accounts_for_connections,
     respond_to_foreign_transfer,
     safe_attachment_name,
     safe_response_content_type,
     send_connection_request,
+    withdraw_investment,
 )
 
 
@@ -512,6 +520,130 @@ class ProjectLedgerTests(TestCase):
         private_project = Project.objects.create(user=other, code="PRIVATE", name="Private")
         self.assertEqual(
             self.client.get(reverse("project_detail", args=(private_project.id,))).status_code,
+            404,
+        )
+
+
+class InvestmentLedgerTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user("investor", password="password")
+        ensure_user_setup(self.user)
+        self.cash = Account.objects.get(user=self.user, account_code="CASH")
+        self.investment = InvestmentAccount.objects.create(
+            user=self.user,
+            name="PSX Growth",
+            platform_type=InvestmentAccount.PSX,
+            institution="Sample Broker",
+            reference="PK-1001",
+        )
+        self.stock = InvestmentInstrument.objects.create(
+            account=self.investment,
+            symbol="OGDC",
+            name="Oil and Gas Development Company",
+            instrument_type=InvestmentInstrument.STOCK,
+        )
+
+    def test_funding_trade_valuation_and_withdrawal_stay_in_sync(self):
+        funding = fund_investment(
+            account=self.investment,
+            ledger_account=self.cash,
+            amount=Decimal("1000.00"),
+            fee=Decimal("5.00"),
+            narration="Fund brokerage account",
+        )
+        buy = record_investment_trade(
+            account=self.investment,
+            instrument=self.stock,
+            kind=InvestmentTrade.BUY,
+            quantity=Decimal("10"),
+            unit_price=Decimal("20"),
+            fee=Decimal("2"),
+        )
+        record_investment_valuation(instrument=self.stock, price=Decimal("25"))
+        record_investment_trade(
+            account=self.investment,
+            instrument=self.stock,
+            kind=InvestmentTrade.SELL,
+            quantity=Decimal("4"),
+            unit_price=Decimal("30"),
+            fee=Decimal("1"),
+        )
+        withdrawal = withdraw_investment(
+            account=self.investment,
+            ledger_account=self.cash,
+            amount=Decimal("900.00"),
+            fee=Decimal("2.00"),
+            narration="Return investment cash",
+        )
+
+        self.investment.refresh_from_db()
+        self.stock.refresh_from_db()
+        self.cash.refresh_from_db()
+        self.assertEqual(funding.kind, InvestmentCashMovement.FUNDING)
+        self.assertEqual(buy.gross_amount, Decimal("202.00"))
+        self.assertEqual(self.stock.quantity, Decimal("6.00000000"))
+        self.assertEqual(self.investment.available_cash, Decimal("17.00"))
+        self.assertEqual(self.investment.market_value, Decimal("150.000000000000000"))
+        self.assertEqual(self.cash.current_balance, Decimal("-107.00"))
+        self.assertEqual(withdrawal.ledger_transaction.kind, Transaction.DEPOSIT)
+
+        self.client.force_login(self.user)
+        edit_response = self.client.get(
+            reverse("transaction_edit", args=(funding.ledger_transaction.id,))
+        )
+        delete_response = self.client.post(
+            reverse("transaction_delete", args=(withdrawal.ledger_transaction.id,))
+        )
+        self.assertRedirects(
+            edit_response,
+            reverse("transaction_detail", args=(funding.ledger_transaction.id,)),
+        )
+        self.assertRedirects(
+            delete_response,
+            reverse("transaction_detail", args=(withdrawal.ledger_transaction.id,)),
+        )
+        self.assertTrue(Transaction.objects.filter(pk=funding.ledger_transaction_id).exists())
+
+    def test_trade_limits_and_proxy_funding_are_rejected(self):
+        proxy = Account.objects.create(
+            user=self.user,
+            account_code="HOLD",
+            name="Proxy account",
+            account_type=Account.PROXY,
+        )
+        with self.assertRaises(ValidationError):
+            fund_investment(
+                account=self.investment,
+                ledger_account=proxy,
+                amount=Decimal("10"),
+                narration="Invalid proxy funding",
+            )
+        with self.assertRaises(ValidationError):
+            record_investment_trade(
+                account=self.investment,
+                instrument=self.stock,
+                kind=InvestmentTrade.BUY,
+                quantity=Decimal("1"),
+                unit_price=Decimal("10"),
+            )
+        self.assertFalse(InvestmentCashMovement.objects.filter(account=self.investment).exists())
+
+    def test_investment_pages_are_user_scoped_and_render_workflows(self):
+        self.client.force_login(self.user)
+        response = self.client.get(reverse("investment_detail", args=(self.investment.id,)))
+        self.assertContains(response, "PSX broker")
+        self.assertContains(response, reverse("investment_fund", args=(self.investment.id,)))
+        self.assertContains(response, reverse("investment_trade_create", args=(self.investment.id,)))
+
+        other = get_user_model().objects.create_user("other-investor", password="password")
+        other_investment = InvestmentAccount.objects.create(
+            user=other,
+            name="Other portfolio",
+            platform_type=InvestmentAccount.FUND_MANAGER,
+            institution="Other manager",
+        )
+        self.assertEqual(
+            self.client.get(reverse("investment_detail", args=(other_investment.id,))).status_code,
             404,
         )
 

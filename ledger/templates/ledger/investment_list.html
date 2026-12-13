@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Investments | Pledger{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div><h1>Investments</h1><p class="muted">Funds, PSX, PMEX, and other investment portfolios.</p></div>
+  <a class="button" href="{% url 'investment_create' %}">Create investment account</a>
+</div>
+<div class="segmented-control" aria-label="Investment status">
+  <a class="{% if active_status == 'active' %}active{% endif %}" href="{% url 'investment_list' %}?status=active">Active</a>
+  <a class="{% if active_status == 'archived' %}active{% endif %}" href="{% url 'investment_list' %}?status=archived">Archived</a>
+  <a class="{% if active_status == 'all' %}active{% endif %}" href="{% url 'investment_list' %}?status=all">All</a>
+</div>
+<section class="project-grid">
+  {% for investment in investment_accounts %}
+  <article class="box project-card">
+    <div class="project-card-head"><span class="badge">{{ investment.get_platform_type_display }}</span><span class="muted">{% if investment.active %}Active{% else %}Archived{% endif %}</span></div>
+    <h2><a href="{% url 'investment_detail' investment.id %}">{{ investment.name }}</a></h2>
+    <p class="muted">{{ investment.institution }}{% if investment.reference %} · {{ investment.reference }}{% endif %}</p>
+    <div class="project-metrics">
+      <div><span>Cash</span><strong>{{ investment.available_cash }}</strong></div>
+      <div><span>Total value</span><strong>{{ investment.total_value }}</strong></div>
+    </div>
+    <a class="button secondary" href="{% url 'investment_detail' investment.id %}">Open portfolio</a>
+  </article>
+  {% empty %}
+  <section class="box empty-state"><h2>No {{ active_status }} investments</h2><p class="muted">Choose another status view or create an investment account.</p><a class="button" href="{% url 'investment_create' %}">Create investment account</a></section>
+  {% endfor %}
+</section>
+{% endblock %}

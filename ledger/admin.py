@@ -3,6 +3,11 @@ from django.contrib import admin
 from .models import (
     Account,
     AccountGroup,
+    InvestmentAccount,
+    InvestmentCashMovement,
+    InvestmentInstrument,
+    InvestmentTrade,
+    InvestmentValuation,
     Project,
     ProjectAccount,
     ProjectEntry,
@@ -40,3 +45,8 @@ admin.site.register(Project)
 admin.site.register(ProjectAccount)
 admin.site.register(ProjectEntry)
 admin.site.register(ProjectFunding)
+admin.site.register(InvestmentAccount)
+admin.site.register(InvestmentInstrument)
+admin.site.register(InvestmentTrade)
+admin.site.register(InvestmentCashMovement)
+admin.site.register(InvestmentValuation)
