@@ -13,6 +13,8 @@ from django.utils import timezone
 
 from .models import (
     Account,
+    FinancialSnapshot,
+    FinancialSnapshotEntry,
     InvestmentBalanceAccount,
     InvestmentBalanceAdjustment,
     InvestmentPayout,
@@ -496,6 +498,125 @@ def update_investment_payout(*, payout, kind, amount, narration=""):
     payout.full_clean()
     payout.save(update_fields=("kind", "amount", "narration"))
     return payout
+
+
+@transaction.atomic
+def capture_financial_snapshot(
+    *, user, name, notes="", ledger_accounts=(), investment_accounts=(), projects=()
+):
+    ledger_ids = list(ledger_accounts.values_list("id", flat=True)) if hasattr(ledger_accounts, "values_list") else [account.id for account in ledger_accounts]
+    investment_ids = list(investment_accounts.values_list("id", flat=True)) if hasattr(investment_accounts, "values_list") else [account.id for account in investment_accounts]
+    project_ids = list(projects.values_list("id", flat=True)) if hasattr(projects, "values_list") else [project.id for project in projects]
+    if not ledger_ids and not investment_ids and not project_ids:
+        raise ValidationError("Select at least one account or project to snapshot.")
+
+    ledger_accounts = list(
+        Account.objects.select_for_update()
+        .filter(user=user, id__in=ledger_ids)
+        .select_related("owner", "group")
+    )
+    investment_accounts = list(
+        InvestmentBalanceAccount.objects.select_for_update()
+        .filter(investment__user=user, id__in=investment_ids)
+        .select_related("investment")
+        .prefetch_related("adjustments", "payouts")
+    )
+    projects = list(Project.objects.select_for_update().filter(user=user, id__in=project_ids))
+    if {account.id for account in ledger_accounts} != set(ledger_ids):
+        raise ValidationError("One or more selected ledger accounts are unavailable.")
+    if {account.id for account in investment_accounts} != set(investment_ids):
+        raise ValidationError("One or more selected investment accounts are unavailable.")
+    if {project.id for project in projects} != set(project_ids):
+        raise ValidationError("One or more selected projects are unavailable.")
+
+    previous_snapshot = FinancialSnapshot.objects.filter(user=user).order_by(
+        "-captured_at", "-id"
+    ).first()
+    previous_entries = {}
+    if previous_snapshot:
+        previous_entries = {
+            (entry.category, entry.source_id): entry.current_value
+            for entry in previous_snapshot.entries.all()
+        }
+
+    entries = []
+    ledger_net_value = Decimal("0")
+    investment_value = Decimal("0")
+    project_value = Decimal("0")
+
+    def add_entry(**values):
+        previous_value = previous_entries.get((values["category"], values["source_id"]))
+        values["previous_value"] = previous_value
+        values["difference"] = (
+            values["current_value"] - previous_value if previous_value is not None else None
+        )
+        entries.append(values)
+
+    for account in ledger_accounts:
+        current_value = account.current_balance
+        contribution = current_value
+        if account.account_type == Account.LIABILITY:
+            contribution = -current_value
+        elif account.account_type == Account.PROXY:
+            contribution = Decimal("0")
+        ledger_net_value += contribution
+        add_entry(
+            category=FinancialSnapshotEntry.LEDGER,
+            source_id=account.id,
+            parent_name=account.owner.name if account.owner_id else "",
+            name=account.name,
+            reference=account.account_code,
+            account_type=account.account_type,
+            status="Active" if account.active else "Archived",
+            current_value=current_value,
+            net_contribution=contribution,
+        )
+
+    for account in investment_accounts:
+        current_value = account.current_balance
+        investment_value += current_value
+        add_entry(
+            category=FinancialSnapshotEntry.INVESTMENT,
+            source_id=account.id,
+            parent_name=account.investment.name,
+            name=account.name,
+            reference=account.reference,
+            account_type=account.investment.get_platform_type_display(),
+            status="Active" if account.active and account.investment.active else "Archived",
+            current_value=current_value,
+            net_contribution=current_value,
+            total_payouts=account.total_payouts,
+            simple_return=account.total_return,
+        )
+
+    for project in projects:
+        current_value = project.funded_amount
+        project_value += current_value
+        add_entry(
+            category=FinancialSnapshotEntry.PROJECT,
+            source_id=project.id,
+            name=project.name,
+            reference=project.code,
+            account_type="Project",
+            status="Active" if project.active else "Archived",
+            current_value=current_value,
+            net_contribution=current_value,
+        )
+
+    snapshot = FinancialSnapshot.objects.create(
+        user=user,
+        name=str(name).strip(),
+        notes=str(notes or "").strip(),
+        previous_snapshot=previous_snapshot,
+        ledger_net_value=ledger_net_value,
+        investment_value=investment_value,
+        project_value=project_value,
+        net_position=ledger_net_value + investment_value + project_value,
+    )
+    FinancialSnapshotEntry.objects.bulk_create(
+        [FinancialSnapshotEntry(snapshot=snapshot, **entry) for entry in entries]
+    )
+    return snapshot
 
 
 def filtered_transactions(user, filters):

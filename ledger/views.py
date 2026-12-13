@@ -19,6 +19,7 @@ from .forms import (
     AccountForm,
     AttachmentForm,
     ConnectionRequestForm,
+    FinancialSnapshotForm,
     GroupForm,
     InvestmentAccountForm,
     InvestmentBalanceAccountForm,
@@ -40,6 +41,7 @@ from .models import (
     Account,
     AccountGroup,
     AccountOwner,
+    FinancialSnapshot,
     InvestmentAccount,
     InvestmentBalanceAccount,
     InvestmentBalanceAdjustment,
@@ -57,6 +59,7 @@ from .services import (
     add_attachment,
     block_user,
     cancel_foreign_transfer,
+    capture_financial_snapshot,
     create_foreign_transfer,
     create_transaction,
     create_transfer,
@@ -1051,6 +1054,136 @@ def attachment_delete(request, attachment_id):
     if entry:
         return redirect("transaction_detail", entry_id=entry.id)
     return redirect("transaction_list")
+
+
+@login_required
+def snapshot_list(request):
+    snapshots = FinancialSnapshot.objects.filter(user=request.user).select_related(
+        "previous_snapshot"
+    )
+    return render(
+        request,
+        "ledger/snapshot_list.html",
+        {"snapshots": snapshots},
+    )
+
+
+@login_required
+def snapshot_create(request):
+    form = FinancialSnapshotForm(request.POST or None, user=request.user)
+    if request.method == "POST" and form.is_valid():
+        try:
+            snapshot = capture_financial_snapshot(
+                user=request.user,
+                name=form.cleaned_data["name"],
+                notes=form.cleaned_data["notes"],
+                ledger_accounts=form.cleaned_data["ledger_accounts"],
+                investment_accounts=form.cleaned_data["investment_accounts"],
+                projects=form.cleaned_data["projects"],
+            )
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            messages.success(request, "Financial snapshot captured.")
+            return redirect("snapshot_detail", snapshot_id=snapshot.id)
+    return render(
+        request,
+        "ledger/snapshot_form.html",
+        {"form": form, "title": "Take financial snapshot"},
+    )
+
+
+@login_required
+def snapshot_detail(request, snapshot_id):
+    snapshot = get_object_or_404(
+        FinancialSnapshot.objects.select_related("previous_snapshot"),
+        id=snapshot_id,
+        user=request.user,
+    )
+    entries = snapshot.entries.all()
+    return render(
+        request,
+        "ledger/snapshot_detail.html",
+        {"snapshot": snapshot, "entries": entries},
+    )
+
+
+@login_required
+def snapshot_export(request, snapshot_id):
+    snapshot = get_object_or_404(
+        FinancialSnapshot,
+        id=snapshot_id,
+        user=request.user,
+    )
+    response = HttpResponse(content_type="text/csv; charset=utf-8")
+    response["Content-Disposition"] = content_disposition_header(
+        "attachment", f"snapshot-{snapshot.captured_at:%Y%m%d-%H%M%S}.csv"
+    )
+    response.write("\ufeff")
+    writer = csv.writer(response)
+    writer.writerow(
+        (
+            "Snapshot",
+            "Captured at",
+            "Category",
+            "Parent",
+            "Name",
+            "Reference",
+            "Account type",
+            "Status",
+            "Current value",
+            "Previous value",
+            "Difference",
+            "Net contribution",
+            "Total payouts",
+            "Simple return",
+        )
+    )
+    for entry in snapshot.entries.all():
+        writer.writerow(
+            (
+                snapshot.name,
+                snapshot.captured_at,
+                entry.get_category_display(),
+                entry.parent_name,
+                entry.name,
+                entry.reference,
+                entry.account_type,
+                entry.status,
+                entry.current_value,
+                entry.previous_value if entry.previous_value is not None else "",
+                entry.difference if entry.difference is not None else "",
+                entry.net_contribution,
+                entry.total_payouts,
+                entry.simple_return,
+            )
+        )
+    summary_values = (
+        ("Ledger net value", snapshot.ledger_net_value, snapshot.previous_snapshot.ledger_net_value if snapshot.previous_snapshot else None),
+        ("Investment value", snapshot.investment_value, snapshot.previous_snapshot.investment_value if snapshot.previous_snapshot else None),
+        ("Project value", snapshot.project_value, snapshot.previous_snapshot.project_value if snapshot.previous_snapshot else None),
+        ("Net position", snapshot.net_position, snapshot.previous_snapshot.net_position if snapshot.previous_snapshot else None),
+    )
+    for name, current_value, previous_value in summary_values:
+        writer.writerow(
+            (
+                snapshot.name,
+                snapshot.captured_at,
+                "Summary",
+                "",
+                name,
+                "",
+                "",
+                "",
+                current_value,
+                previous_value if previous_value is not None else "",
+                current_value - previous_value if previous_value is not None else "",
+                current_value,
+                "",
+                "",
+            )
+        )
+    return response
 
 
 @login_required

@@ -18,6 +18,8 @@ from .models import (
     Account,
     AccountGroup,
     AccountOwner,
+    FinancialSnapshot,
+    FinancialSnapshotEntry,
     InvestmentAccount,
     InvestmentBalanceAccount,
     InvestmentBalanceAdjustment,
@@ -42,6 +44,7 @@ from .services import (
     ensure_user_setup,
     filtered_transactions,
     fund_project,
+    capture_financial_snapshot,
     ledger_summary,
     record_investment_balance_adjustment,
     record_investment_payout,
@@ -963,6 +966,161 @@ class ConnectionTransferTests(TestCase):
         self.assertEqual(response.status_code, 404)
         transfer.refresh_from_db()
         self.assertEqual(transfer.status, Transfer.PENDING)
+
+
+class FinancialSnapshotTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user("snapshot-user", password="password")
+        ensure_user_setup(self.user)
+        self.asset = Account.objects.get(user=self.user, account_code="CASH")
+        self.asset.opening_deposit = Decimal("1000.00")
+        self.asset.save()
+        self.liability = Account.objects.create(
+            user=self.user,
+            account_code="CARD",
+            name="Credit card",
+            account_type=Account.LIABILITY,
+            opening_deposit=Decimal("200.00"),
+        )
+        self.proxy = Account.objects.create(
+            user=self.user,
+            account_code="PROXY",
+            name="Proxy account",
+            account_type=Account.PROXY,
+            opening_deposit=Decimal("900.00"),
+        )
+        self.investment = InvestmentAccount.objects.create(
+            user=self.user,
+            name="Portfolio",
+            platform_type=InvestmentAccount.PSX,
+            institution="Broker",
+        )
+        self.investment_account = InvestmentBalanceAccount.objects.create(
+            investment=self.investment,
+            name="Main account",
+            opening_balance=Decimal("5000.00"),
+        )
+        self.project = Project.objects.create(
+            user=self.user,
+            code="BUILD",
+            name="Build project",
+        )
+        fund_project(
+            project=self.project,
+            source_account=self.asset,
+            amount=Decimal("100.00"),
+            narration="Project allocation",
+        )
+
+    def test_snapshot_freezes_selected_values_and_previous_differences(self):
+        first = capture_financial_snapshot(
+            user=self.user,
+            name="Opening position",
+            ledger_accounts=[self.asset, self.liability, self.proxy],
+            investment_accounts=[self.investment_account],
+            projects=[self.project],
+        )
+        self.assertEqual(first.ledger_net_value, Decimal("700.00"))
+        self.assertEqual(first.investment_value, Decimal("5000.00"))
+        self.assertEqual(first.project_value, Decimal("100.00"))
+        self.assertEqual(first.net_position, Decimal("5800.00"))
+        self.assertEqual(first.entries.count(), 5)
+        proxy_entry = first.entries.get(category=FinancialSnapshotEntry.LEDGER, source_id=self.proxy.id)
+        self.assertEqual(proxy_entry.current_value, Decimal("900.00"))
+        self.assertEqual(proxy_entry.net_contribution, Decimal("0.00"))
+        self.assertIsNone(proxy_entry.previous_value)
+        self.assertIsNone(proxy_entry.difference)
+
+        create_transaction(
+            user=self.user,
+            kind=Transaction.DEPOSIT,
+            account=self.asset,
+            amount=Decimal("300.00"),
+            narration="Later deposit",
+        )
+        record_investment_balance_adjustment(
+            account=self.investment_account,
+            amount=Decimal("250.00"),
+            narration="Market gain",
+        )
+        second = capture_financial_snapshot(
+            user=self.user,
+            name="Updated position",
+            ledger_accounts=[self.asset],
+            investment_accounts=[self.investment_account],
+        )
+
+        first.refresh_from_db()
+        second_entry = second.entries.get(
+            category=FinancialSnapshotEntry.LEDGER, source_id=self.asset.id
+        )
+        investment_entry = second.entries.get(
+            category=FinancialSnapshotEntry.INVESTMENT,
+            source_id=self.investment_account.id,
+        )
+        self.assertEqual(first.entries.get(source_id=self.asset.id, category=FinancialSnapshotEntry.LEDGER).current_value, Decimal("900.00"))
+        self.assertEqual(second_entry.previous_value, Decimal("900.00"))
+        self.assertEqual(second_entry.difference, Decimal("300.00"))
+        self.assertEqual(investment_entry.previous_value, Decimal("5000.00"))
+        self.assertEqual(investment_entry.difference, Decimal("250.00"))
+
+        new_investment_account = InvestmentBalanceAccount.objects.create(
+            investment=self.investment,
+            name="New account",
+            opening_balance=Decimal("700.00"),
+        )
+        third = capture_financial_snapshot(
+            user=self.user,
+            name="New account snapshot",
+            investment_accounts=[self.investment_account, new_investment_account],
+        )
+        new_entry = third.entries.get(source_id=new_investment_account.id)
+        self.assertIsNone(new_entry.previous_value)
+        self.assertIsNone(new_entry.difference)
+
+    def test_snapshot_export_uses_frozen_rows(self):
+        snapshot = capture_financial_snapshot(
+            user=self.user,
+            name="Export point",
+            ledger_accounts=[self.asset],
+            investment_accounts=[self.investment_account],
+        )
+        self.asset.opening_deposit = Decimal("999999.00")
+        self.asset.save()
+        self.client.force_login(self.user)
+
+        response = self.client.get(reverse("snapshot_export", args=(snapshot.id,)))
+        content = response.content.decode("utf-8-sig")
+        self.assertContains(response, snapshot.name)
+        self.assertIn("900.00", content)
+        self.assertNotIn("999999.00", content)
+        self.assertIn("Previous value", content)
+        self.assertIn("Ledger net value", content)
+        self.assertIn("Net position", content)
+
+        detail = self.client.get(reverse("snapshot_detail", args=(snapshot.id,)))
+        self.assertContains(detail, "Frozen account values")
+        self.assertContains(detail, "Download CSV")
+
+    def test_snapshot_create_is_configurable_and_owner_scoped(self):
+        self.client.force_login(self.user)
+        response = self.client.get(reverse("snapshot_create"))
+        self.assertContains(response, self.asset.account_code)
+        self.assertContains(response, self.investment_account.name)
+        self.assertContains(response, self.project.name)
+
+        other = get_user_model().objects.create_user("other-snapshot-user", password="password")
+        hidden = Account.objects.create(
+            user=other,
+            account_code="OTHER",
+            name="Other account",
+        )
+        self.assertNotContains(response, hidden.name)
+
+        invalid = self.client.post(reverse("snapshot_create"), {"name": "Empty"})
+        self.assertEqual(invalid.status_code, 200)
+        self.assertContains(invalid, "Select at least one account or project")
+        self.assertFalse(FinancialSnapshot.objects.filter(user=self.user).exists())
 
 
 class LegacyImportTests(TestCase):

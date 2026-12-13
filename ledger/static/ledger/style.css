@@ -157,6 +157,20 @@ main { position: relative; max-width: 1440px; margin: 0 auto; padding: 32px 24px
 .auth-box { max-width: 440px; margin: 72px auto; }
 .auth-box h1 { margin-bottom: 20px; font-size: 24px; }
 .form-box { max-width: 760px; }
+.snapshot-form-box { max-width: 920px; }
+.snapshot-selection {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 18px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  margin: 20px 0;
+  padding: 14px;
+}
+.snapshot-selection legend { padding: 0 6px; font-weight: 600; }
+.snapshot-selection > div { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px; }
+.snapshot-selection label { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+.snapshot-comparison-note { display: flex; gap: 24px; border: 1px solid var(--border); border-radius: 6px; margin-bottom: 16px; padding: 12px 14px; background: var(--surface); }
 h1, h2, h3 { margin-top: 0; letter-spacing: 0; }
 h1 { margin-bottom: 0; font-size: 26px; line-height: 1.2; }
 h2 { margin-bottom: 14px; font-size: 16px; }
@@ -315,6 +329,8 @@ nav a.active .nav-mark { border-color: var(--accent); background: var(--accent);
   .topbar-path { display: none; }
   .summary-grid, .project-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .filter-form, .detail-grid { grid-template-columns: 1fr; }
+  .snapshot-selection, .snapshot-selection > div { grid-template-columns: 1fr; }
+  .snapshot-comparison-note { flex-direction: column; gap: 6px; }
   form p { grid-template-columns: 1fr; gap: 5px; }
   .page-heading { align-items: flex-start; flex-direction: column; }
   .page-heading .actions { width: 100%; }

@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Financial snapshots | Pledger{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div><h1>Financial snapshots</h1><p class="muted">Frozen financial positions with changes from the preceding snapshot.</p></div>
+  <a class="button" href="{% url 'snapshot_create' %}">Take snapshot</a>
+</div>
+<section class="box">
+  <div class="table-wrap"><table><thead><tr><th>Snapshot</th><th>Captured</th><th>Ledger net</th><th>Investments</th><th>Projects</th><th>Net position</th><th>Previous net</th><th>Difference</th><th>Actions</th></tr></thead><tbody>
+  {% for snapshot in snapshots %}
+    <tr>
+      <td><strong>{{ snapshot.name }}</strong></td>
+      <td>{{ snapshot.captured_at|date:"Y-m-d H:i" }}</td>
+      <td>{{ snapshot.ledger_net_value }}</td>
+      <td>{{ snapshot.investment_value }}</td>
+      <td>{{ snapshot.project_value }}</td>
+      <td><strong>{{ snapshot.net_position }}</strong></td>
+      <td>{% if snapshot.previous_snapshot %}{{ snapshot.previous_snapshot.net_position }}{% endif %}</td>
+      <td>{% if snapshot.net_difference is not None %}{{ snapshot.net_difference }}{% endif %}</td>
+      <td><div class="actions"><a href="{% url 'snapshot_detail' snapshot.id %}">View</a><a href="{% url 'snapshot_export' snapshot.id %}">CSV</a></div></td>
+    </tr>
+  {% empty %}<tr><td colspan="9">No snapshots captured yet.</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% endblock %}

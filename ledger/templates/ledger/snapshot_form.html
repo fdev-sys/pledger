@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} | Pledger{% endblock %}
+{% block content %}
+<section class="box form-box snapshot-form-box">
+  <h1>{{ title }}</h1>
+  <p class="muted">Choose only the accounts and projects you want included. Existing snapshots remain unchanged.</p>
+  <form method="post">
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+    <p>{{ form.name.label_tag }}{{ form.name }}{{ form.name.errors }}</p>
+    <p>{{ form.notes.label_tag }}{{ form.notes }}{{ form.notes.errors }}</p>
+    <fieldset class="snapshot-selection">
+      <legend>Ledger accounts</legend>
+      {{ form.ledger_accounts }}
+      {{ form.ledger_accounts.errors }}
+    </fieldset>
+    <fieldset class="snapshot-selection">
+      <legend>Investment accounts</legend>
+      {{ form.investment_accounts }}
+      {{ form.investment_accounts.errors }}
+    </fieldset>
+    <fieldset class="snapshot-selection">
+      <legend>Projects</legend>
+      {{ form.projects }}
+      {{ form.projects.errors }}
+    </fieldset>
+    <div class="actions"><button type="submit">Capture snapshot</button><a class="button secondary" href="{% url 'snapshot_list' %}">Cancel</a></div>
+  </form>
+</section>
+{% endblock %}

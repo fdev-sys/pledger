@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}{{ snapshot.name }} | Pledger{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div><h1>{{ snapshot.name }}</h1><p class="muted">Captured {{ snapshot.captured_at|date:"Y-m-d H:i" }}{% if snapshot.previous_snapshot %} · Compared with {{ snapshot.previous_snapshot.name }}{% endif %}</p></div>
+  <div class="actions"><a class="button" href="{% url 'snapshot_export' snapshot.id %}">Download CSV</a><a class="button secondary" href="{% url 'snapshot_list' %}">All snapshots</a></div>
+</div>
+{% if snapshot.notes %}<section class="box"><strong>Notes</strong><p>{{ snapshot.notes }}</p></section>{% endif %}
+<section class="summary-grid">
+  <div class="box"><span>Ledger net</span><strong>{{ snapshot.ledger_net_value }}</strong></div>
+  <div class="box"><span>Investments</span><strong>{{ snapshot.investment_value }}</strong></div>
+  <div class="box"><span>Projects</span><strong>{{ snapshot.project_value }}</strong></div>
+  <div class="box"><span>Net position</span><strong>{{ snapshot.net_position }}</strong></div>
+</section>
+{% if snapshot.previous_snapshot %}
+<section class="snapshot-comparison-note">
+  <span>Previous net position: <strong>{{ snapshot.previous_snapshot.net_position }}</strong></span>
+  <span>Current change: <strong>{{ snapshot.net_difference }}</strong></span>
+</section>
+{% endif %}
+<section class="box">
+  <h2>Frozen account values</h2>
+  <div class="table-wrap"><table><thead><tr><th>Category</th><th>Parent</th><th>Name</th><th>Reference</th><th>Type</th><th>Status</th><th>Current</th><th>Previous</th><th>Difference</th><th>Net contribution</th><th>Payouts</th><th>Return</th></tr></thead><tbody>
+  {% for entry in entries %}
+    <tr>
+      <td>{{ entry.get_category_display }}</td><td>{{ entry.parent_name|default:"-" }}</td><td><strong>{{ entry.name }}</strong></td><td>{{ entry.reference|default:"-" }}</td><td>{{ entry.account_type|default:"-" }}</td><td>{{ entry.status }}</td><td>{{ entry.current_value }}</td><td>{% if entry.previous_value is not None %}{{ entry.previous_value }}{% endif %}</td><td>{% if entry.difference is not None %}{{ entry.difference }}{% endif %}</td><td>{{ entry.net_contribution }}</td><td>{{ entry.total_payouts }}</td><td>{{ entry.simple_return }}</td>
+    </tr>
+  {% empty %}<tr><td colspan="12">No values captured.</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% endblock %}

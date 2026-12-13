@@ -307,6 +307,57 @@ class InvestmentPayoutForm(forms.ModelForm):
             self.instance.account = account
 
 
+class FinancialSnapshotForm(forms.Form):
+    name = forms.CharField(max_length=160)
+    notes = forms.CharField(required=False, widget=forms.Textarea(attrs={"rows": 3}))
+    ledger_accounts = forms.ModelMultipleChoiceField(
+        queryset=Account.objects.none(),
+        required=False,
+        widget=forms.CheckboxSelectMultiple,
+        label="Ledger accounts",
+    )
+    investment_accounts = forms.ModelMultipleChoiceField(
+        queryset=InvestmentBalanceAccount.objects.none(),
+        required=False,
+        widget=forms.CheckboxSelectMultiple,
+        label="Investment accounts",
+    )
+    projects = forms.ModelMultipleChoiceField(
+        queryset=Project.objects.none(),
+        required=False,
+        widget=forms.CheckboxSelectMultiple,
+        label="Projects",
+    )
+
+    def __init__(self, *args, user=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["ledger_accounts"].queryset = Account.objects.filter(user=user).select_related(
+            "owner", "group"
+        )
+        self.fields["investment_accounts"].queryset = InvestmentBalanceAccount.objects.filter(
+            investment__user=user
+        ).select_related("investment")
+        self.fields["projects"].queryset = Project.objects.filter(user=user)
+        self.fields["ledger_accounts"].label_from_instance = (
+            lambda account: f"{account.account_code} - {account.name} ({account.account_type})"
+        )
+        self.fields["investment_accounts"].label_from_instance = (
+            lambda account: f"{account.investment.name} / {account.name}"
+        )
+        self.fields["projects"].label_from_instance = (
+            lambda project: f"{project.code} - {project.name}"
+        )
+
+    def clean(self):
+        cleaned = super().clean()
+        if not any(
+            cleaned.get(field)
+            for field in ("ledger_accounts", "investment_accounts", "projects")
+        ):
+            raise forms.ValidationError("Select at least one account or project to snapshot.")
+        return cleaned
+
+
 class ProfileForm(forms.Form):
     email = forms.EmailField(required=False)
     first_name = forms.CharField(max_length=150, required=False)

@@ -635,6 +635,78 @@ class InvestmentPayout(models.Model):
             raise ValidationError("Payout amount must be greater than zero.")
 
 
+class FinancialSnapshot(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    name = models.CharField(max_length=160)
+    notes = models.TextField(blank=True)
+    previous_snapshot = models.ForeignKey(
+        "self",
+        related_name="next_snapshots",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    captured_at = models.DateTimeField(auto_now_add=True)
+    ledger_net_value = models.DecimalField(max_digits=18, decimal_places=2)
+    investment_value = models.DecimalField(max_digits=18, decimal_places=2)
+    project_value = models.DecimalField(max_digits=18, decimal_places=2)
+    net_position = models.DecimalField(max_digits=18, decimal_places=2)
+
+    class Meta:
+        ordering = ("-captured_at", "-id")
+
+    @property
+    def net_difference(self):
+        if not self.previous_snapshot:
+            return None
+        return self.net_position - self.previous_snapshot.net_position
+
+    def __str__(self):
+        return self.name
+
+
+class FinancialSnapshotEntry(models.Model):
+    LEDGER = "ledger"
+    INVESTMENT = "investment"
+    PROJECT = "project"
+    CATEGORIES = (
+        (LEDGER, "Ledger account"),
+        (INVESTMENT, "Investment account"),
+        (PROJECT, "Project"),
+    )
+
+    snapshot = models.ForeignKey(
+        FinancialSnapshot, related_name="entries", on_delete=models.CASCADE
+    )
+    category = models.CharField(max_length=12, choices=CATEGORIES)
+    source_id = models.PositiveBigIntegerField()
+    parent_name = models.CharField(max_length=160, blank=True)
+    name = models.CharField(max_length=160)
+    reference = models.CharField(max_length=100, blank=True)
+    account_type = models.CharField(max_length=40, blank=True)
+    status = models.CharField(max_length=20)
+    current_value = models.DecimalField(max_digits=18, decimal_places=2)
+    previous_value = models.DecimalField(
+        max_digits=18, decimal_places=2, null=True, blank=True
+    )
+    difference = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
+    net_contribution = models.DecimalField(max_digits=18, decimal_places=2)
+    total_payouts = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    simple_return = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+
+    class Meta:
+        ordering = ("category", "parent_name", "name")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("snapshot", "category", "source_id"),
+                name="unique_snapshot_source_entry",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.snapshot.name}: {self.name}"
+
+
 class UserPreference(models.Model):
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL, related_name="ledger_preference", on_delete=models.CASCADE
