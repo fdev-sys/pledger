@@ -7,6 +7,7 @@ from .services import safe_response_content_type
 from .models import (
     Account,
     AccountGroup,
+    FinancialSnapshotTemplate,
     InvestmentAccount,
     InvestmentBalanceAccount,
     InvestmentBalanceAdjustment,
@@ -307,7 +308,42 @@ class InvestmentPayoutForm(forms.ModelForm):
             self.instance.account = account
 
 
-class FinancialSnapshotForm(forms.Form):
+class FinancialSnapshotSelectionMixin:
+    ledger_accounts_field = "ledger_accounts"
+    investment_accounts_field = "investment_accounts"
+    projects_field = "projects"
+
+    def configure_snapshot_selection_fields(self, user):
+        self.fields[self.ledger_accounts_field].queryset = Account.objects.filter(
+            user=user, active=True
+        ).select_related("owner", "group")
+        self.fields[self.investment_accounts_field].queryset = InvestmentBalanceAccount.objects.filter(
+            investment__user=user, active=True, investment__active=True
+        ).select_related("investment")
+        self.fields[self.projects_field].queryset = Project.objects.filter(user=user, active=True)
+        self.fields[self.ledger_accounts_field].label_from_instance = (
+            lambda account: f"{account.account_code} - {account.name} ({account.account_type})"
+        )
+        self.fields[self.investment_accounts_field].label_from_instance = (
+            lambda account: f"{account.investment.name} / {account.name}"
+        )
+        self.fields[self.projects_field].label_from_instance = (
+            lambda project: f"{project.code} - {project.name}"
+        )
+
+    def validate_snapshot_selection(self, cleaned):
+        if not any(
+            cleaned.get(field)
+            for field in (
+                self.ledger_accounts_field,
+                self.investment_accounts_field,
+                self.projects_field,
+            )
+        ):
+            raise forms.ValidationError("Select at least one account or project to snapshot.")
+
+
+class FinancialSnapshotForm(FinancialSnapshotSelectionMixin, forms.Form):
     name = forms.CharField(max_length=160)
     notes = forms.CharField(required=False, widget=forms.Textarea(attrs={"rows": 3}))
     ledger_accounts = forms.ModelMultipleChoiceField(
@@ -329,32 +365,55 @@ class FinancialSnapshotForm(forms.Form):
         label="Projects",
     )
 
-    def __init__(self, *args, user=None, **kwargs):
+    def __init__(self, *args, user=None, template=None, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["ledger_accounts"].queryset = Account.objects.filter(
-            user=user, active=True
-        ).select_related("owner", "group")
-        self.fields["investment_accounts"].queryset = InvestmentBalanceAccount.objects.filter(
-            investment__user=user, active=True, investment__active=True
-        ).select_related("investment")
-        self.fields["projects"].queryset = Project.objects.filter(user=user, active=True)
-        self.fields["ledger_accounts"].label_from_instance = (
-            lambda account: f"{account.account_code} - {account.name} ({account.account_type})"
-        )
-        self.fields["investment_accounts"].label_from_instance = (
-            lambda account: f"{account.investment.name} / {account.name}"
-        )
-        self.fields["projects"].label_from_instance = (
-            lambda project: f"{project.code} - {project.name}"
-        )
+        self.configure_snapshot_selection_fields(user)
+        if template is not None and not self.is_bound:
+            self.initial.update(
+                name=template.name,
+                notes=template.notes,
+                ledger_accounts=template.ledger_accounts.filter(active=True),
+                investment_accounts=template.investment_accounts.filter(
+                    active=True, investment__active=True
+                ),
+                projects=template.projects.filter(active=True),
+            )
 
     def clean(self):
         cleaned = super().clean()
-        if not any(
-            cleaned.get(field)
-            for field in ("ledger_accounts", "investment_accounts", "projects")
-        ):
-            raise forms.ValidationError("Select at least one account or project to snapshot.")
+        self.validate_snapshot_selection(cleaned)
+        return cleaned
+
+
+class FinancialSnapshotTemplateForm(FinancialSnapshotSelectionMixin, forms.ModelForm):
+    class Meta:
+        model = FinancialSnapshotTemplate
+        fields = ("name", "notes", "ledger_accounts", "investment_accounts", "projects")
+        widgets = {
+            "notes": forms.Textarea(attrs={"rows": 3}),
+            "ledger_accounts": forms.CheckboxSelectMultiple,
+            "investment_accounts": forms.CheckboxSelectMultiple,
+            "projects": forms.CheckboxSelectMultiple,
+        }
+
+    def __init__(self, *args, user=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        if user is not None:
+            self.instance.user = user
+        self.configure_snapshot_selection_fields(user)
+
+    def clean_name(self):
+        name = self.cleaned_data["name"].strip()
+        templates = FinancialSnapshotTemplate.objects.filter(user=self.instance.user)
+        if self.instance.pk:
+            templates = templates.exclude(pk=self.instance.pk)
+        if templates.filter(name__iexact=name).exists():
+            raise forms.ValidationError("A snapshot template with this name already exists.")
+        return name
+
+    def clean(self):
+        cleaned = super().clean()
+        self.validate_snapshot_selection(cleaned)
         return cleaned
 
 

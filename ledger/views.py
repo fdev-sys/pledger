@@ -20,6 +20,7 @@ from .forms import (
     AttachmentForm,
     ConnectionRequestForm,
     FinancialSnapshotForm,
+    FinancialSnapshotTemplateForm,
     GroupForm,
     InvestmentAccountForm,
     InvestmentBalanceAccountForm,
@@ -42,6 +43,7 @@ from .models import (
     AccountGroup,
     AccountOwner,
     FinancialSnapshot,
+    FinancialSnapshotTemplate,
     InvestmentAccount,
     InvestmentBalanceAccount,
     InvestmentBalanceAdjustment,
@@ -1061,16 +1063,29 @@ def snapshot_list(request):
     snapshots = FinancialSnapshot.objects.filter(user=request.user).select_related(
         "previous_snapshot"
     )
+    templates = FinancialSnapshotTemplate.objects.filter(user=request.user)
     return render(
         request,
         "ledger/snapshot_list.html",
-        {"snapshots": snapshots},
+        {"snapshots": snapshots, "templates": templates},
     )
 
 
 @login_required
 def snapshot_create(request):
-    form = FinancialSnapshotForm(request.POST or None, user=request.user)
+    template = None
+    template_id = request.GET.get("template")
+    if template_id:
+        template = get_object_or_404(
+            FinancialSnapshotTemplate,
+            id=template_id,
+            user=request.user,
+        )
+    form = FinancialSnapshotForm(
+        request.POST or None,
+        user=request.user,
+        template=template,
+    )
     if request.method == "POST" and form.is_valid():
         try:
             snapshot = capture_financial_snapshot(
@@ -1091,6 +1106,56 @@ def snapshot_create(request):
         "ledger/snapshot_form.html",
         {"form": form, "title": "Take financial snapshot"},
     )
+
+
+@login_required
+def snapshot_template_create(request):
+    form = FinancialSnapshotTemplateForm(request.POST or None, user=request.user)
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, "Snapshot template created.")
+        return redirect("snapshot_list")
+    return render(
+        request,
+        "ledger/snapshot_template_form.html",
+        {"form": form, "title": "Create snapshot template"},
+    )
+
+
+@login_required
+def snapshot_template_edit(request, template_id):
+    template = get_object_or_404(
+        FinancialSnapshotTemplate,
+        id=template_id,
+        user=request.user,
+    )
+    form = FinancialSnapshotTemplateForm(
+        request.POST or None,
+        instance=template,
+        user=request.user,
+    )
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        messages.success(request, "Snapshot template updated.")
+        return redirect("snapshot_list")
+    return render(
+        request,
+        "ledger/snapshot_template_form.html",
+        {"form": form, "title": "Edit snapshot template", "template": template},
+    )
+
+
+@login_required
+@require_POST
+def snapshot_template_delete(request, template_id):
+    template = get_object_or_404(
+        FinancialSnapshotTemplate,
+        id=template_id,
+        user=request.user,
+    )
+    template.delete()
+    messages.success(request, "Snapshot template deleted.")
+    return redirect("snapshot_list")
 
 
 @login_required

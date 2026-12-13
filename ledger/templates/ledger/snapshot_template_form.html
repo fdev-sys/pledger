@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} | Pledger{% endblock %}
+{% block content %}
+<section class="box form-box snapshot-form-box">
+  <h1>{{ title }}</h1>
+  <p class="muted">Save a reusable selection of active accounts and projects for future snapshots.</p>
+  <form method="post">
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+    <p>{{ form.name.label_tag }}{{ form.name }}{{ form.name.errors }}</p>
+    <p>{{ form.notes.label_tag }}{{ form.notes }}{{ form.notes.errors }}</p>
+    <fieldset class="snapshot-selection"><legend>Ledger accounts</legend>{{ form.ledger_accounts }}{{ form.ledger_accounts.errors }}</fieldset>
+    <fieldset class="snapshot-selection"><legend>Investment accounts</legend>{{ form.investment_accounts }}{{ form.investment_accounts.errors }}</fieldset>
+    <fieldset class="snapshot-selection"><legend>Projects</legend>{{ form.projects }}{{ form.projects.errors }}</fieldset>
+    <div class="actions"><button type="submit">Save template</button><a class="button secondary" href="{% url 'snapshot_list' %}">Cancel</a></div>
+  </form>
+  {% if template %}
+    <div class="account-danger-zone">
+      <div><h2>Delete template</h2><p class="muted">Historical snapshots are not affected when this template is deleted.</p></div>
+      <form method="post" action="{% url 'snapshot_template_delete' template.id %}">{% csrf_token %}<button class="danger" type="submit">Delete template</button></form>
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

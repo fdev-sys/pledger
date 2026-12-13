@@ -3,9 +3,18 @@
 {% block content %}
 <div class="page-heading">
   <div><h1>Financial snapshots</h1><p class="muted">Frozen financial positions with changes from the preceding snapshot.</p></div>
-  <a class="button" href="{% url 'snapshot_create' %}">Take snapshot</a>
+  <div class="actions"><a class="button secondary" href="{% url 'snapshot_template_create' %}">Create template</a><a class="button" href="{% url 'snapshot_create' %}">Take snapshot</a></div>
 </div>
 <section class="box">
+  <h2>Templates</h2>
+  <div class="table-wrap"><table><thead><tr><th>Name</th><th>Selected sources</th><th>Updated</th><th>Actions</th></tr></thead><tbody>
+  {% for template in templates %}
+    <tr><td><strong>{{ template.name }}</strong></td><td>{{ template.ledger_accounts.count }} ledger · {{ template.investment_accounts.count }} investment · {{ template.projects.count }} project</td><td>{{ template.updated_at|date:"Y-m-d H:i" }}</td><td><div class="actions"><a href="{% url 'snapshot_create' %}?template={{ template.id }}">Use</a><a href="{% url 'snapshot_template_edit' template.id %}">Edit</a><form class="inline-form" method="post" action="{% url 'snapshot_template_delete' template.id %}">{% csrf_token %}<button class="link-button danger-link" type="submit">Delete</button></form></div></td></tr>
+  {% empty %}<tr><td colspan="4">No reusable snapshot templates yet.</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+<section class="box">
+  <h2>Captured snapshots</h2>
   <div class="table-wrap"><table><thead><tr><th>Snapshot</th><th>Captured</th><th>Ledger net</th><th>Investments</th><th>Projects</th><th>Net position</th><th>Previous net</th><th>Difference</th><th>Actions</th></tr></thead><tbody>
   {% for snapshot in snapshots %}
     <tr>

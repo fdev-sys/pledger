@@ -20,6 +20,7 @@ from .models import (
     AccountOwner,
     FinancialSnapshot,
     FinancialSnapshotEntry,
+    FinancialSnapshotTemplate,
     InvestmentAccount,
     InvestmentBalanceAccount,
     InvestmentBalanceAdjustment,
@@ -1121,6 +1122,74 @@ class FinancialSnapshotTests(TestCase):
         self.assertEqual(invalid.status_code, 200)
         self.assertContains(invalid, "Select at least one account or project")
         self.assertFalse(FinancialSnapshot.objects.filter(user=self.user).exists())
+
+    def test_snapshot_templates_can_be_applied_edited_and_deleted(self):
+        template = FinancialSnapshotTemplate.objects.create(
+            user=self.user,
+            name="Core position",
+            notes="Reusable selection",
+        )
+        template.ledger_accounts.add(self.asset, self.liability)
+        template.investment_accounts.add(self.investment_account)
+        template.projects.add(self.project)
+        self.client.force_login(self.user)
+
+        apply_response = self.client.get(
+            reverse("snapshot_create"), {"template": template.id}
+        )
+        self.assertContains(apply_response, template.name)
+        form = apply_response.context["form"]
+        self.assertEqual(
+            set(form.initial["ledger_accounts"].values_list("id", flat=True)),
+            {self.asset.id, self.liability.id},
+        )
+        self.assertEqual(
+            set(form.initial["investment_accounts"].values_list("id", flat=True)),
+            {self.investment_account.id},
+        )
+
+        edit_response = self.client.post(
+            reverse("snapshot_template_edit", args=(template.id,)),
+            {
+                "name": "Monthly core",
+                "notes": "Updated selection",
+                "ledger_accounts": [self.asset.id],
+                "investment_accounts": [self.investment_account.id],
+                "projects": [],
+            },
+        )
+        self.assertRedirects(edit_response, reverse("snapshot_list"))
+        template.refresh_from_db()
+        self.assertEqual(template.name, "Monthly core")
+        self.assertEqual(set(template.ledger_accounts.values_list("id", flat=True)), {self.asset.id})
+        self.assertFalse(template.projects.exists())
+
+        delete_response = self.client.post(
+            reverse("snapshot_template_delete", args=(template.id,))
+        )
+        self.assertRedirects(delete_response, reverse("snapshot_list"))
+        self.assertFalse(FinancialSnapshotTemplate.objects.filter(pk=template.id).exists())
+
+    def test_snapshot_templates_filter_archived_sources_and_require_selection(self):
+        self.asset.active = False
+        self.asset.save(update_fields=("active",))
+        self.investment_account.active = False
+        self.investment_account.save(update_fields=("active",))
+        self.project.active = False
+        self.project.save(update_fields=("active",))
+        self.client.force_login(self.user)
+
+        response = self.client.get(reverse("snapshot_template_create"))
+        self.assertNotContains(response, self.asset.name)
+        self.assertNotContains(response, self.investment_account.name)
+        self.assertNotContains(response, self.project.name)
+        invalid = self.client.post(
+            reverse("snapshot_template_create"),
+            {"name": "Empty template", "notes": ""},
+        )
+        self.assertEqual(invalid.status_code, 200)
+        self.assertContains(invalid, "Select at least one account or project")
+        self.assertFalse(FinancialSnapshotTemplate.objects.filter(user=self.user).exists())
 
     def test_archived_sources_are_hidden_and_rejected_by_capture_service(self):
         self.asset.active = False

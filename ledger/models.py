@@ -635,6 +635,30 @@ class InvestmentPayout(models.Model):
             raise ValidationError("Payout amount must be greater than zero.")
 
 
+class FinancialSnapshotTemplate(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    name = models.CharField(max_length=160)
+    notes = models.TextField(blank=True)
+    ledger_accounts = models.ManyToManyField(Account, related_name="snapshot_templates", blank=True)
+    investment_accounts = models.ManyToManyField(
+        InvestmentBalanceAccount, related_name="snapshot_templates", blank=True
+    )
+    projects = models.ManyToManyField(Project, related_name="snapshot_templates", blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("name",)
+        constraints = [
+            models.UniqueConstraint(
+                Lower("name"), "user", name="unique_snapshot_template_name_per_user"
+            )
+        ]
+
+    def __str__(self):
+        return self.name
+
+
 class FinancialSnapshot(models.Model):
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     name = models.CharField(max_length=160)
