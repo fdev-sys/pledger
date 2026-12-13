@@ -1,3 +1,5 @@
+import csv
+import io
 import sqlite3
 import tempfile
 from contextlib import closing
@@ -456,6 +458,196 @@ class TransactionDateTimeTests(TestCase):
         self.assertFalse(Transaction.objects.filter(user=self.user).exists())
 
 
+class TransactionEditingTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user("editor", password="password")
+        ensure_user_setup(self.user)
+        self.cash = Account.objects.get(user=self.user, account_code="CASH")
+        self.bank = Account.objects.create(user=self.user, account_code="BANK", name="Bank")
+        self.client.force_login(self.user)
+
+    def test_regular_transaction_edit_is_visible_and_updates_balance(self):
+        entry = create_transaction(
+            user=self.user, kind=Transaction.DEPOSIT, account=self.cash,
+            amount=10, narration="Original",
+        )
+        self.cash.active = False
+        self.cash.save()
+        edit_url = reverse("transaction_edit", args=(entry.id,))
+        self.assertContains(self.client.get(reverse("transaction_list")), edit_url)
+        self.assertContains(self.client.get(reverse("transaction_detail", args=(entry.id,))), edit_url)
+        self.assertContains(self.client.get(edit_url), 'selected')
+        response = self.client.post(edit_url, {
+            "kind": Transaction.WITHDRAWAL, "account": self.cash.id, "amount": "25",
+            "fee": "2", "label": "expense", "narration": "Corrected",
+            "occurred_at": "2020-04-03T02:01",
+        })
+        self.assertRedirects(response, reverse("transaction_detail", args=(entry.id,)))
+        entry.refresh_from_db()
+        self.assertEqual(entry.narration, "Corrected")
+        self.assertEqual(entry.kind, Transaction.WITHDRAWAL)
+        self.assertEqual(entry.label, "expense")
+        self.assertEqual(self.cash.current_balance, Decimal("-27"))
+
+    def test_local_transfer_edit_updates_both_entries_and_preserves_ids(self):
+        transfer = create_transfer(
+            user=self.user, source_account=self.cash, destination_account=self.bank,
+            amount=10, fee=1, narration="Original",
+        )
+        withdrawal = transfer.transactions.get(kind=Transaction.WITHDRAWAL)
+        deposit = transfer.transactions.get(kind=Transaction.DEPOSIT)
+        attachment = add_attachment(
+            user=self.user, transaction_key=transfer.public_id,
+            uploaded_file=SimpleUploadedFile("receipt.txt", b"receipt"),
+        )
+        original_ids = (transfer.public_id, withdrawal.public_id, deposit.public_id)
+        self.bank.active = False
+        self.bank.save()
+        edit_url = reverse("transaction_edit", args=(deposit.id,))
+        self.assertContains(
+            self.client.get(reverse("transaction_list"), {"account": self.bank.id}), edit_url
+        )
+        self.assertContains(self.client.get(reverse("transaction_detail", args=(deposit.id,))), edit_url)
+        response = self.client.post(edit_url, {
+            "source_account": self.cash.id, "destination_account": self.bank.id,
+            "amount": "30", "fee": "2", "label": "expense", "narration": "Corrected",
+            "occurred_at": "2020-04-03T02:01",
+        })
+        self.assertRedirects(response, reverse("transaction_detail", args=(deposit.id,)))
+        transfer.refresh_from_db()
+        withdrawal.refresh_from_db()
+        deposit.refresh_from_db()
+        self.assertEqual((transfer.public_id, withdrawal.public_id, deposit.public_id), original_ids)
+        attachment.refresh_from_db()
+        self.assertEqual(attachment.transaction_key, transfer.public_id)
+        self.assertEqual(transfer.occurred_at, datetime(2020, 4, 3, 2, 1, tzinfo=datetime_timezone.utc))
+        for entry in (withdrawal, deposit):
+            self.assertEqual(entry.occurred_at, transfer.occurred_at)
+            self.assertEqual(entry.amount, Decimal("30"))
+            self.assertEqual(entry.label, "expense")
+            self.assertEqual(entry.narration, "Corrected")
+        self.assertEqual(withdrawal.fee, Decimal("2"))
+        self.assertEqual(deposit.fee, Decimal("0"))
+        self.assertEqual(self.cash.current_balance, Decimal("-32"))
+        self.assertEqual(self.bank.current_balance, Decimal("30"))
+
+    def test_invalid_or_incomplete_transfer_edit_changes_nothing(self):
+        transfer = create_transfer(
+            user=self.user, source_account=self.cash, destination_account=self.bank,
+            amount=10, narration="Original",
+        )
+        entry = transfer.transactions.get(kind=Transaction.WITHDRAWAL)
+        edit_url = reverse("transaction_edit", args=(entry.id,))
+        data = {
+            "source_account": self.cash.id, "destination_account": self.cash.id,
+            "amount": "50", "fee": "0", "label": "general", "narration": "Changed",
+            "occurred_at": "2020-04-03T02:01",
+        }
+        response = self.client.post(edit_url, data)
+        self.assertTrue(response.context["form"].has_error("destination_account"))
+        transfer.refresh_from_db()
+        self.assertEqual(transfer.amount, Decimal("10"))
+        self.assertEqual(list(transfer.transactions.values_list("amount", flat=True)), [Decimal("10")] * 2)
+
+        transfer.transactions.filter(kind=Transaction.DEPOSIT).delete()
+        response = self.client.post(edit_url, {**data, "destination_account": self.bank.id})
+        self.assertContains(response, "does not have exactly two matching entries")
+        transfer.refresh_from_db()
+        entry.refresh_from_db()
+        self.assertEqual(transfer.amount, Decimal("10"))
+        self.assertEqual(entry.amount, Decimal("10"))
+
+    def test_edit_transfer_can_change_accounts(self):
+        transfer = create_transfer(
+            user=self.user, source_account=self.cash, destination_account=self.bank,
+            amount=10, narration="Original",
+        )
+        entry = transfer.transactions.get(kind=Transaction.WITHDRAWAL)
+        response = self.client.post(reverse("transaction_edit", args=(entry.id,)), {
+            "source_account": self.bank.id, "destination_account": self.cash.id,
+            "amount": "20", "fee": "3", "label": "general",
+            "narration": "Reversed", "occurred_at": "",
+        })
+        self.assertRedirects(response, reverse("transaction_detail", args=(entry.id,)))
+        transfer.refresh_from_db()
+        self.assertEqual(transfer.source_account, self.bank)
+        self.assertEqual(transfer.destination_account, self.cash)
+        self.assertEqual(transfer.transactions.get(kind=Transaction.WITHDRAWAL).account, self.bank)
+        self.assertEqual(transfer.transactions.get(kind=Transaction.DEPOSIT).account, self.cash)
+        self.assertEqual(self.bank.current_balance, Decimal("-23"))
+        self.assertEqual(self.cash.current_balance, Decimal("20"))
+
+    def test_edit_is_owner_scoped(self):
+        entry = create_transaction(
+            user=self.user, kind=Transaction.DEPOSIT, account=self.cash,
+            amount=10, narration="Original",
+        )
+        other = get_user_model().objects.create_user("other-editor", password="password")
+        self.client.force_login(other)
+        self.assertEqual(self.client.get(reverse("transaction_edit", args=(entry.id,))).status_code, 404)
+        self.assertEqual(self.client.post(reverse("transaction_edit", args=(entry.id,)), {}).status_code, 404)
+
+
+class LocalTransferHistoryTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user("history", password="password")
+        ensure_user_setup(self.user)
+        self.cash = Account.objects.get(user=self.user, account_code="CASH")
+        self.bank = Account.objects.create(user=self.user, account_code="BANK", name="Bank")
+        self.transfer = create_transfer(
+            user=self.user, source_account=self.cash, destination_account=self.bank,
+            amount=50, fee=2, narration="Transfer history",
+        )
+        self.withdrawal = self.transfer.transactions.get(kind=Transaction.WITHDRAWAL)
+        self.deposit = self.transfer.transactions.get(kind=Transaction.DEPOSIT)
+        self.client.force_login(self.user)
+
+    def test_transfer_is_visible_once_in_history_dashboard_and_export(self):
+        for name, context_name in (("transaction_list", "transactions"), ("dashboard", "recent")):
+            with self.subTest(page=name):
+                response = self.client.get(reverse(name))
+                self.assertEqual(list(response.context[context_name]), [self.withdrawal])
+                self.assertContains(response, self.transfer.public_id)
+                self.assertContains(response, "Cash Account")
+                self.assertContains(response, "Bank")
+        response = self.client.get(reverse("transactions_export"))
+        rows = list(csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"))))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["Transaction ID"], self.transfer.public_id)
+        self.assertEqual(rows[0]["Type"], "Local transfer")
+        self.assertEqual(rows[0]["Counterparty account"], "BANK - Bank")
+        self.assertEqual(rows[0]["Fee"], "2.00")
+        self.assertEqual(self.cash.current_balance, Decimal("-52"))
+        self.assertEqual(self.bank.current_balance, Decimal("50"))
+        self.assertEqual(self.transfer.transactions.count(), 2)
+
+    def test_filtering_still_finds_each_account_and_kind(self):
+        for filters, expected in (
+            ({"account": self.cash.id}, self.withdrawal),
+            ({"account": self.bank.id}, self.deposit),
+            ({"kind": Transaction.WITHDRAWAL}, self.withdrawal),
+            ({"kind": Transaction.DEPOSIT}, self.deposit),
+            ({"search": self.deposit.public_id}, self.deposit),
+        ):
+            with self.subTest(filters=filters):
+                response = self.client.get(reverse("transaction_list"), filters)
+                self.assertEqual(list(response.context["transactions"]), [expected])
+                self.assertContains(response, self.transfer.public_id)
+        response = self.client.get(reverse("transactions_export"), {"account": self.bank.id})
+        rows = list(csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"))))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["Account number"], "BANK")
+        self.assertEqual(rows[0]["Counterparty account"], "CASH - Cash Account")
+        self.assertEqual(rows[0]["Transaction ID"], self.transfer.public_id)
+        detail = self.client.get(reverse("transaction_detail", args=(self.deposit.id,)))
+        self.assertContains(detail, f"Transaction {self.transfer.public_id}")
+        self.assertContains(detail, "<strong>Fee</strong><br>2.00", html=True)
+
+    def test_unpaired_transfer_entry_remains_visible(self):
+        self.withdrawal.delete()
+        self.assertEqual(list(filtered_transactions(self.user, {})), [self.deposit])
+
+
 class ProjectLedgerTests(TestCase):
     def setUp(self):
         self.user = get_user_model().objects.create_user("project-owner", password="password")
@@ -574,6 +766,12 @@ class ProjectLedgerTests(TestCase):
             narration="Locked project funding",
         )
         self.client.force_login(self.user)
+        edit_url = reverse("transaction_edit", args=(funding.source_transaction.id,))
+        self.assertNotContains(self.client.get(reverse("transaction_list")), edit_url)
+        self.assertNotContains(
+            self.client.get(reverse("transaction_detail", args=(funding.source_transaction.id,))),
+            edit_url,
+        )
 
         edit_response = self.client.get(
             reverse("transaction_edit", args=(funding.source_transaction.id,))
@@ -896,6 +1094,25 @@ class ConnectionTransferTests(TestCase):
         connection = send_connection_request(requester=self.alice, username="bob")
         decide_connection(connection=connection, user=self.bob, accept=True)
         return connection
+
+    def test_accepted_foreign_transfers_are_not_editable(self):
+        self.connect()
+        transfer = create_foreign_transfer(
+            user=self.alice, source_account=self.alice_cash,
+            destination_account=self.bob_cash, amount=10, narration="Foreign",
+        )
+        respond_to_foreign_transfer(transfer=transfer, user=self.bob, accept=True)
+        for user in (self.alice, self.bob):
+            with self.subTest(user=user):
+                entry = transfer.transactions.get(user=user)
+                self.client.force_login(user)
+                edit_url = reverse("transaction_edit", args=(entry.id,))
+                self.assertNotContains(self.client.get(reverse("transaction_list")), edit_url)
+                self.assertNotContains(self.client.get(reverse("transaction_detail", args=(entry.id,))), edit_url)
+                response = self.client.post(edit_url, {"amount": "999"})
+                self.assertRedirects(response, reverse("transaction_detail", args=(entry.id,)))
+        transfer.refresh_from_db()
+        self.assertEqual(transfer.amount, Decimal("10"))
 
     def test_public_accounts_are_visible_only_after_connection_acceptance(self):
         self.assertNotIn(self.bob_cash, public_accounts_for_connections(self.alice))

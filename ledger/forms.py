@@ -1,6 +1,7 @@
 from django import forms
 from django.contrib.auth.forms import UserCreationForm
 from django.contrib.auth.models import User
+from django.db.models import Q
 from django.utils import timezone
 
 from .services import safe_response_content_type
@@ -96,9 +97,11 @@ class TransactionForm(forms.Form):
     label = forms.ChoiceField(choices=Transfer.LABEL_CHOICES)
     narration = forms.CharField(max_length=500, widget=forms.Textarea(attrs={"rows": 3}))
 
-    def __init__(self, *args, user=None, **kwargs):
+    def __init__(self, *args, user=None, current_account=None, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["account"].queryset = Account.objects.filter(user=user, active=True)
+        self.fields["account"].queryset = Account.objects.filter(user=user).filter(
+            Q(active=True) | Q(pk=getattr(current_account, "pk", None))
+        )
         self.fields["occurred_at"].help_text = (
             f"Time zone: {timezone.get_current_timezone_name()}. Leave blank to use the current time."
         )
@@ -143,6 +146,26 @@ class TransferForm(forms.Form):
         elif cleaned.get("source_account") == cleaned.get("destination_account"):
             self.add_error("destination_account", "Choose two different accounts.")
         return cleaned
+
+
+class LocalTransferEditForm(TransferForm):
+    occurred_at = TransactionForm.base_fields["occurred_at"]
+
+    def __init__(self, *args, user=None, transfer, **kwargs):
+        super().__init__(*args, user=user, **kwargs)
+        for field in ("foreign_transaction", "foreign_destination", "idempotency_token"):
+            self.fields.pop(field)
+        accounts = Account.objects.filter(user=user)
+        self.fields["source_account"].queryset = accounts.filter(
+            Q(active=True) | Q(pk=transfer.source_account_id)
+        )
+        self.fields["destination_account"].queryset = accounts.filter(
+            Q(active=True) | Q(pk=transfer.destination_account_id)
+        )
+        self.fields["destination_account"].required = True
+        self.fields["occurred_at"].help_text = (
+            f"Time zone: {timezone.get_current_timezone_name()}. Leave blank to use the current time."
+        )
 
 
 class ConnectionRequestForm(forms.Form):

@@ -26,6 +26,7 @@ from .forms import (
     InvestmentBalanceAccountForm,
     InvestmentBalanceAdjustmentForm,
     InvestmentPayoutForm,
+    LocalTransferEditForm,
     OwnerForm,
     PreferenceForm,
     ProfileForm,
@@ -81,6 +82,7 @@ from .services import (
     send_connection_request,
     unblock_user,
     update_transaction,
+    update_local_transfer,
 )
 
 
@@ -100,9 +102,7 @@ def signup(request):
 @login_required
 def dashboard(request):
     preference = ensure_user_setup(request.user)
-    recent = Transaction.objects.filter(user=request.user).select_related(
-        "account", "transfer"
-    )[:12]
+    recent = filtered_transactions(request.user, {})[:12]
     connection_request_count = UserConnection.objects.filter(
         status=UserConnection.PENDING
     ).filter(models.Q(user_a=request.user) | models.Q(user_b=request.user)).exclude(
@@ -946,8 +946,33 @@ def transfer_request_cancel(request, transfer_id):
 def transaction_edit(request, entry_id):
     entry = get_object_or_404(Transaction, id=entry_id, user=request.user)
     if entry.transfer_id:
-        messages.error(request, "Delete and recreate transfers to keep both sides consistent.")
-        return redirect("transaction_detail", entry_id=entry.id)
+        transfer = entry.transfer
+        if transfer.is_foreign or transfer.user_id != request.user.id:
+            messages.error(request, "Inter-user transfers cannot be edited.")
+            return redirect("transaction_detail", entry_id=entry.id)
+        initial = {
+            "source_account": transfer.source_account,
+            "destination_account": transfer.destination_account,
+            "occurred_at": transfer.occurred_at,
+            "amount": transfer.amount,
+            "fee": transfer.fee,
+            "label": transfer.label,
+            "narration": transfer.narration,
+        }
+        form = LocalTransferEditForm(
+            request.POST or None, user=request.user, transfer=transfer, initial=initial
+        )
+        if request.method == "POST" and form.is_valid():
+            if form.cleaned_data["occurred_at"] == transfer.occurred_at.replace(microsecond=0):
+                form.cleaned_data["occurred_at"] = transfer.occurred_at
+            try:
+                update_local_transfer(transfer, **form.cleaned_data)
+            except ValidationError as error:
+                form.add_error(None, error)
+            else:
+                messages.success(request, "Transfer updated.")
+                return redirect("transaction_detail", entry_id=entry.id)
+        return render(request, "ledger/form.html", {"form": form, "title": "Edit transfer"})
     if ProjectFunding.objects.filter(source_transaction=entry).exists():
         messages.error(request, "Project funding transactions are managed from the project ledger.")
         return redirect("transaction_detail", entry_id=entry.id)
@@ -960,7 +985,9 @@ def transaction_edit(request, entry_id):
         "label": entry.label,
         "narration": entry.narration,
     }
-    form = TransactionForm(request.POST or None, user=request.user, initial=initial)
+    form = TransactionForm(
+        request.POST or None, user=request.user, current_account=entry.account, initial=initial
+    )
     if request.method == "POST" and form.is_valid():
         if form.cleaned_data["occurred_at"] == entry.occurred_at.replace(microsecond=0):
             form.cleaned_data["occurred_at"] = entry.occurred_at
@@ -1281,20 +1308,21 @@ def transactions_export(request):
     for entry in rows:
         counterparty_user = ""
         counterparty_account = ""
-        if entry.transfer and entry.transfer.is_foreign:
+        if entry.transfer:
             counterparty = (
                 entry.transfer.destination_account
-                if entry.transfer.user_id == request.user.id
+                if entry.account_id == entry.transfer.source_account_id
                 else entry.transfer.source_account
             )
-            counterparty_user = counterparty.user.username
+            if entry.transfer.is_foreign:
+                counterparty_user = counterparty.user.username
             counterparty_account = f"{counterparty.account_code} - {counterparty.name}"
         writer.writerow((
-            entry.public_id,
+            entry.transfer.public_id if entry.transfer_id and not entry.transfer.is_foreign else entry.public_id,
             entry.occurred_at.isoformat(timespec="seconds"),
-            "Inter-user transfer" if entry.transfer and entry.transfer.is_foreign else entry.display_kind,
+            ("Inter-user transfer" if entry.transfer.is_foreign else "Local transfer") if entry.transfer else entry.display_kind,
             entry.amount,
-            entry.fee,
+            entry.transfer.fee if entry.transfer_id and not entry.transfer.is_foreign else entry.fee,
             entry.narration,
             entry.label,
             entry.account.name,

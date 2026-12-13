@@ -29,8 +29,8 @@
       {% for entry in recent %}
         <tr>
           <td>{{ entry.occurred_at|date:"Y-m-d H:i" }}</td>
-          <td><a href="{% url 'transaction_detail' entry.id %}">{{ entry.public_id }}</a></td>
-          <td>{{ entry.account }}</td>
+          <td><a href="{% url 'transaction_detail' entry.id %}">{% if entry.transfer and not entry.transfer.is_foreign %}{{ entry.transfer.public_id }}{% else %}{{ entry.public_id }}{% endif %}</a></td>
+          <td>{% if entry.transfer and not entry.transfer.is_foreign %}{{ entry.transfer.source_account }} &rarr; {{ entry.transfer.destination_account }}{% else %}{{ entry.account }}{% endif %}</td>
           <td>{% if entry.transfer and entry.transfer.is_foreign %}<span class="badge">Inter-user</span>{% elif entry.transfer %}<span class="badge badge-muted">Local transfer</span>{% else %}{{ entry.display_kind }}{% endif %}</td>
           <td>{{ entry.narration }}</td>
           <td>{% if preference.hide_balances %}Hidden{% else %}{{ entry.amount }}{% endif %}</td>

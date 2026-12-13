@@ -7,7 +7,7 @@ from pathlib import Path
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Q, Sum
+from django.db.models import Exists, OuterRef, Q, Sum
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
@@ -245,6 +245,45 @@ def create_transfer(
     destination_entry.full_clean()
     withdrawal.save()
     destination_entry.save()
+    return transfer
+
+
+@transaction.atomic
+def update_local_transfer(
+    transfer, *, source_account, destination_account, amount, fee, label, narration, occurred_at
+):
+    transfer = Transfer.objects.select_for_update().get(pk=transfer.pk)
+    if transfer.is_foreign:
+        raise ValidationError("Inter-user transfers cannot be edited.")
+    entries = list(transfer.transactions.select_for_update())
+    withdrawals = [entry for entry in entries if entry.kind == Transaction.WITHDRAWAL]
+    deposits = [entry for entry in entries if entry.kind == Transaction.DEPOSIT]
+    if len(entries) != 2 or len(withdrawals) != 1 or len(deposits) != 1:
+        raise ValidationError("This transfer does not have exactly two matching entries.")
+
+    transfer.source_account = source_account
+    transfer.destination_account = destination_account
+    transfer.amount = Decimal(str(amount))
+    transfer.fee = Decimal(str(fee))
+    transfer.label = label
+    transfer.narration = str(narration).strip()
+    transfer.occurred_at = occurred_at if occurred_at is not None else timezone.now()
+    transfer.full_clean()
+    for entry, account, entry_fee in (
+        (withdrawals[0], source_account, transfer.fee),
+        (deposits[0], destination_account, Decimal("0")),
+    ):
+        entry.transfer = transfer
+        entry.account = account
+        entry.amount = transfer.amount
+        entry.fee = entry_fee
+        entry.label = transfer.label
+        entry.narration = transfer.narration
+        entry.occurred_at = transfer.occurred_at
+        entry.full_clean()
+    transfer.save()
+    for entry in entries:
+        entry.save()
     return transfer
 
 
@@ -638,6 +677,7 @@ def filtered_transactions(user, filters):
         "account__owner",
         "account__group",
         "transfer",
+        "project_funding",
         "transfer__source_account__user",
         "transfer__destination_account__user",
     )
@@ -677,7 +717,16 @@ def filtered_transactions(user, filters):
             | Q(transfer__destination_account__name__icontains=search)
             | Q(transfer__destination_account__user__username__icontains=search)
         )
-    return queryset
+    matching_withdrawal = queryset.filter(
+        transfer_id=OuterRef("transfer_id"), kind=Transaction.WITHDRAWAL
+    ).order_by()
+    return queryset.annotate(
+        matching_transfer_withdrawal=Exists(matching_withdrawal)
+    ).exclude(
+        transfer__is_foreign=False,
+        kind=Transaction.DEPOSIT,
+        matching_transfer_withdrawal=True,
+    )
 
 
 def ledger_summary(user):
