@@ -35,13 +35,14 @@
         {% else %}-{% endif %}
       </td>
       <td>
-        {% if entry.transfer and entry.transfer.is_foreign %}<span class="badge">Inter-user</span>
+        {% if entry.closing_boundary %}<span class="badge badge-muted">Year-end closing</span>
+        {% elif entry.transfer and entry.transfer.is_foreign %}<span class="badge">Inter-user</span>
         {% elif entry.transfer %}<span class="badge badge-muted">Local transfer</span>
         {% else %}{{ entry.display_kind }}{% endif %}
       </td>
       <td>{{ entry.label }}</td><td>{{ entry.narration }}</td>
       <td>{% if preference.hide_balances %}Hidden{% elif entry.transfer and not entry.transfer.is_foreign %}{{ entry.amount }}{% else %}{{ entry.signed_amount }}{% endif %}</td>
-      <td>{% if not entry.transfer.is_foreign and not entry.project_funding %}<a href="{% url 'transaction_edit' entry.id %}">Edit</a>{% else %}&mdash;{% endif %}</td>
+      <td>{% if not entry.closing_boundary and not entry.transfer.is_foreign and not entry.project_funding %}<a href="{% url 'transaction_edit' entry.id %}">Edit</a>{% else %}&mdash;{% endif %}</td>
     </tr>{% empty %}<tr><td colspan="9">No matching transactions.</td></tr>{% endfor %}
     </tbody>
   </table></div>

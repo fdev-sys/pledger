@@ -31,3 +31,15 @@ class SafeResponseHeadersMiddleware:
                 del response[name]
                 response[name] = cleaned_value
         return response
+
+
+class YearEndClosingMiddleware:
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        if request.user.is_authenticated:
+            from ledger.year_end import process_due_year_ends
+
+            process_due_year_ends(user=request.user)
+        return self.get_response(request)

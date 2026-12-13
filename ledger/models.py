@@ -1,8 +1,11 @@
+from datetime import date
 from decimal import Decimal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Sum
 from django.db.models.functions import Lower
 
@@ -75,6 +78,10 @@ class Account(models.Model):
     active = models.BooleanField(default=True)
     protected = models.BooleanField(default=False)
     is_public = models.BooleanField(default=False)
+    annual_reset = models.BooleanField(
+        default=False, verbose_name="Reset balance at financial year-end"
+    )
+    next_year_end_closing = models.DateTimeField(null=True, blank=True, editable=False)
 
     class Meta:
         constraints = [
@@ -97,9 +104,29 @@ class Account(models.Model):
                 raise ValidationError("The account group must belong to the selected owner.")
 
     def save(self, *args, **kwargs):
-        self.account_code = self.account_code.strip().upper()
-        self.full_clean()
-        super().save(*args, **kwargs)
+        from .year_end import next_year_end, recalculate_closings
+        from django.utils import timezone
+
+        with transaction.atomic():
+            previous = None
+            if self.pk:
+                previous = Account.objects.select_for_update().filter(pk=self.pk).first()
+            was_enabled = previous.annual_reset if previous else False
+            if self.annual_reset and not was_enabled:
+                preference, _ = UserPreference.objects.get_or_create(user=self.user)
+                self.next_year_end_closing = next_year_end(preference, timezone.now())
+            elif not self.annual_reset:
+                self.next_year_end_closing = None
+            if kwargs.get("update_fields") and was_enabled != self.annual_reset:
+                kwargs["update_fields"] = set(kwargs["update_fields"]) | {"next_year_end_closing"}
+            self.account_code = self.account_code.strip().upper()
+            self.full_clean()
+            super().save(*args, **kwargs)
+            if previous and (
+                previous.opening_deposit != self.opening_deposit
+                or previous.opening_withdrawal != self.opening_withdrawal
+            ):
+                recalculate_closings(self)
 
     @property
     def opening_balance(self):
@@ -284,15 +311,21 @@ class Transaction(models.Model):
     transfer = models.ForeignKey(
         Transfer, related_name="transactions", null=True, blank=True, on_delete=models.CASCADE
     )
+    closing_boundary = models.DateTimeField(null=True, blank=True, editable=False)
 
     class Meta:
         ordering = ("-occurred_at", "-id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("account", "closing_boundary"), name="unique_account_year_end_closing"
+            )
+        ]
 
     def clean(self):
         super().clean()
         from django.core.exceptions import ValidationError
 
-        if self.amount <= 0:
+        if self.amount < 0 or (self.amount == 0 and not self.closing_boundary):
             raise ValidationError("Transaction amount must be greater than zero.")
         if self.fee < 0:
             raise ValidationError("Transaction fee cannot be negative.")
@@ -303,6 +336,25 @@ class Transaction(models.Model):
             self.transfer.destination_account_id,
         ):
             raise ValidationError("The transaction account must belong to the transfer.")
+
+    def save(self, *args, **kwargs):
+        from .year_end import recalculate_closings
+
+        with transaction.atomic():
+            account_ids = {self.account_id}
+            if self.pk:
+                previous_account_id = Transaction.objects.select_for_update().filter(
+                    pk=self.pk
+                ).values_list("account_id", flat=True).first()
+                if previous_account_id:
+                    account_ids.add(previous_account_id)
+            accounts = list(Account.objects.select_for_update().filter(
+                pk__in=account_ids
+            ).order_by("pk"))
+            super().save(*args, **kwargs)
+            if not self.closing_boundary:
+                for account in accounts:
+                    recalculate_closings(account)
 
     @property
     def signed_amount(self):
@@ -741,3 +793,22 @@ class UserPreference(models.Model):
     avatar_data = models.BinaryField(null=True, blank=True)
     avatar_mime_type = models.CharField(max_length=50, blank=True)
     avatar_name = models.CharField(max_length=255, blank=True)
+    year_end_month = models.PositiveSmallIntegerField(default=12)
+    year_end_day = models.PositiveSmallIntegerField(default=31)
+    year_end_timezone = models.CharField(max_length=64, default="UTC")
+
+    def clean(self):
+        super().clean()
+        errors = {}
+        if self.year_end_month is not None and self.year_end_day is not None:
+            try:
+                date(2001, self.year_end_month, self.year_end_day)
+            except ValueError:
+                errors["year_end_day"] = "Enter a valid year-end month and day."
+        if self.year_end_timezone:
+            try:
+                ZoneInfo(self.year_end_timezone)
+            except (ZoneInfoNotFoundError, ValueError):
+                errors["year_end_timezone"] = "Enter a valid IANA timezone."
+        if errors:
+            raise ValidationError(errors)

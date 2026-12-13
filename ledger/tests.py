@@ -6,6 +6,7 @@ from contextlib import closing
 from datetime import datetime, timezone as datetime_timezone
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
@@ -59,6 +60,7 @@ from .services import (
     safe_response_content_type,
     send_connection_request,
 )
+from .year_end import process_due_year_ends
 
 
 class LedgerServiceTests(TestCase):
@@ -646,6 +648,167 @@ class LocalTransferHistoryTests(TestCase):
     def test_unpaired_transfer_entry_remains_visible(self):
         self.withdrawal.delete()
         self.assertEqual(list(filtered_transactions(self.user, {})), [self.deposit])
+
+
+class YearEndClosingTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user("year-end", password="password")
+        self.preference = ensure_user_setup(self.user)
+        self.account = Account.objects.get(user=self.user, account_code="CASH")
+        self.client.force_login(self.user)
+        self.start = datetime(2026, 1, 1, tzinfo=datetime_timezone.utc)
+        with patch("django.utils.timezone.now", return_value=self.start):
+            self.account.annual_reset = True
+            self.account.save()
+
+    def add_entry(self, kind, amount, occurred_at, account=None, fee=0):
+        return create_transaction(
+            user=self.user, account=account or self.account, kind=kind,
+            amount=amount, fee=fee, narration="Original", occurred_at=occurred_at,
+        )
+
+    def test_closing_catches_up_at_boundary_without_duplicates(self):
+        self.add_entry(
+            Transaction.DEPOSIT, 5000,
+            datetime(2026, 12, 31, 23, 59, tzinfo=datetime_timezone.utc),
+        )
+        self.add_entry(
+            Transaction.DEPOSIT, 300,
+            datetime(2027, 1, 1, tzinfo=datetime_timezone.utc),
+        )
+        boundary = datetime(2027, 1, 1, tzinfo=datetime_timezone.utc)
+        process_due_year_ends(user=self.user, now=boundary)
+        process_due_year_ends(user=self.user, now=boundary)
+        closing = Transaction.objects.get(account=self.account, closing_boundary=boundary)
+        self.assertEqual(closing.narration, "YEAR END CLOSING")
+        self.assertEqual(closing.kind, Transaction.WITHDRAWAL)
+        self.assertEqual(closing.amount, Decimal("5000"))
+        self.assertEqual(self.account.current_balance, Decimal("300"))
+        self.assertEqual(Transaction.objects.filter(closing_boundary__isnull=False).count(), 1)
+
+        process_due_year_ends(
+            user=self.user, now=datetime(2029, 1, 1, tzinfo=datetime_timezone.utc)
+        )
+        closings = list(self.account.transactions.filter(
+            closing_boundary__isnull=False
+        ).order_by("closing_boundary"))
+        self.assertEqual([entry.amount for entry in closings], [Decimal("5000"), Decimal("300"), Decimal("0")])
+        self.assertEqual(self.account.current_balance, Decimal("0"))
+
+    def test_recalculates_all_later_closings_after_backdated_changes(self):
+        entry = self.add_entry(
+            Transaction.WITHDRAWAL, 100,
+            datetime(2026, 7, 1, tzinfo=datetime_timezone.utc), fee=5,
+        )
+        process_due_year_ends(
+            user=self.user, now=datetime(2028, 1, 1, tzinfo=datetime_timezone.utc)
+        )
+        closings = self.account.transactions.filter(closing_boundary__isnull=False).order_by(
+            "closing_boundary"
+        )
+        self.assertEqual(list(closings.values_list("amount", flat=True)), [Decimal("105"), Decimal("0")])
+        self.assertEqual(closings.first().kind, Transaction.DEPOSIT)
+        entry.amount = Decimal("200")
+        entry.save()
+        self.assertEqual(list(closings.values_list("amount", flat=True)), [Decimal("205"), Decimal("0")])
+        entry.delete()
+        self.assertEqual(list(closings.values_list("amount", flat=True)), [Decimal("0"), Decimal("0")])
+        self.account.opening_deposit = Decimal("75")
+        self.account.save()
+        self.assertEqual(list(closings.values_list("amount", flat=True)), [Decimal("75"), Decimal("0")])
+        self.assertEqual(self.account.current_balance, Decimal("0"))
+
+    def test_moving_a_backdated_entry_recalculates_both_accounts(self):
+        with patch("django.utils.timezone.now", return_value=self.start):
+            other = Account.objects.create(
+                user=self.user, account_code="OTHER", name="Other", annual_reset=True
+            )
+        entry = self.add_entry(
+            Transaction.DEPOSIT, 100, datetime(2026, 3, 1, tzinfo=datetime_timezone.utc)
+        )
+        process_due_year_ends(
+            user=self.user, now=datetime(2027, 1, 1, tzinfo=datetime_timezone.utc)
+        )
+        entry.account = other
+        entry.save()
+        self.assertEqual(self.account.current_balance, Decimal("0"))
+        self.assertEqual(other.current_balance, Decimal("0"))
+        self.assertEqual(
+            self.account.transactions.get(closing_boundary__isnull=False).amount, Decimal("0")
+        )
+        self.assertEqual(
+            other.transactions.get(closing_boundary__isnull=False).amount, Decimal("100")
+        )
+
+    def test_existing_snapshots_remain_frozen(self):
+        self.add_entry(
+            Transaction.DEPOSIT, 50, datetime(2026, 3, 1, tzinfo=datetime_timezone.utc)
+        )
+        snapshot = capture_financial_snapshot(
+            user=self.user, name="Before close", ledger_accounts=[self.account]
+        )
+        process_due_year_ends(
+            user=self.user, now=datetime(2027, 1, 1, tzinfo=datetime_timezone.utc)
+        )
+        snapshot.refresh_from_db()
+        self.assertEqual(snapshot.ledger_net_value, Decimal("50"))
+        self.assertEqual(self.account.current_balance, Decimal("0"))
+
+    def test_settings_timezone_reschedules_future_closing(self):
+        with patch("django.utils.timezone.now", return_value=self.start):
+            response = self.client.post(reverse("preferences"), {
+                "attachment_limit_mb": "10", "year_end_month": "6",
+                "year_end_day": "30", "year_end_timezone": "Asia/Karachi",
+            })
+        self.assertRedirects(response, reverse("preferences"), fetch_redirect_response=False)
+        self.account.refresh_from_db()
+        self.assertEqual(
+            self.account.next_year_end_closing,
+            datetime(2026, 6, 30, 19, 0, tzinfo=datetime_timezone.utc),
+        )
+        self.add_entry(
+            Transaction.DEPOSIT, 50, datetime(2026, 6, 30, 18, 59, tzinfo=datetime_timezone.utc)
+        )
+        process_due_year_ends(
+            user=self.user, now=datetime(2026, 6, 30, 18, 59, tzinfo=datetime_timezone.utc)
+        )
+        self.assertFalse(self.account.transactions.filter(closing_boundary__isnull=False).exists())
+        process_due_year_ends(
+            user=self.user, now=datetime(2026, 6, 30, 19, 0, tzinfo=datetime_timezone.utc)
+        )
+        self.assertEqual(self.account.current_balance, Decimal("0"))
+
+    def test_bad_settings_are_rejected(self):
+        for month, day, zone in (("2", "29", "UTC"), ("13", "1", "UTC"), ("6", "30", "Invalid/Zone")):
+            with self.subTest(month=month, day=day, zone=zone):
+                response = self.client.post(reverse("preferences"), {
+                    "attachment_limit_mb": "10", "year_end_month": month,
+                    "year_end_day": day, "year_end_timezone": zone,
+                })
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(response.context["form"].errors)
+
+    def test_generated_entries_are_protected_and_catch_up_on_request(self):
+        self.add_entry(
+            Transaction.DEPOSIT, 10, datetime(2026, 5, 1, tzinfo=datetime_timezone.utc)
+        )
+        with patch("django.utils.timezone.now", return_value=datetime(2027, 1, 1, tzinfo=datetime_timezone.utc)):
+            self.client.force_login(self.user)
+            self.client.get(reverse("transaction_list"))
+        closing = self.account.transactions.get(closing_boundary__isnull=False)
+        edit_url = reverse("transaction_edit", args=(closing.id,))
+        delete_url = reverse("transaction_delete", args=(closing.id,))
+        detail = self.client.get(reverse("transaction_detail", args=(closing.id,)))
+        self.assertNotContains(detail, edit_url)
+        self.assertNotContains(detail, delete_url)
+        self.assertEqual(self.client.post(edit_url, {}).status_code, 302)
+        self.assertEqual(self.client.post(delete_url).status_code, 302)
+        self.assertTrue(Transaction.objects.filter(pk=closing.pk).exists())
+
+    def test_command_processes_due_accounts(self):
+        with patch("django.utils.timezone.now", return_value=datetime(2027, 1, 1, tzinfo=datetime_timezone.utc)):
+            call_command("close_financial_years", stdout=io.StringIO())
+        self.assertEqual(self.account.transactions.filter(closing_boundary__isnull=False).count(), 1)
 
 
 class ProjectLedgerTests(TestCase):

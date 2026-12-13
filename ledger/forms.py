@@ -52,7 +52,7 @@ class AccountForm(forms.ModelForm):
         model = Account
         fields = (
             "account_code", "name", "account_type", "opening_deposit",
-            "opening_withdrawal", "owner", "group", "is_public",
+            "opening_withdrawal", "owner", "group", "is_public", "annual_reset",
         )
         widgets = {
             "opening_deposit": forms.NumberInput(attrs={"step": "0.01", "min": "0"}),
@@ -67,6 +67,9 @@ class AccountForm(forms.ModelForm):
         self.fields["group"].queryset = AccountGroup.objects.filter(user=user, active=True)
         self.fields["account_code"].required = not self.instance.protected
         self.fields["name"].required = not self.instance.protected
+        self.fields["annual_reset"].help_text = (
+            "Starts at the next year-end configured in Settings."
+        )
         if self.instance.protected:
             self.fields["account_code"].disabled = True
             self.fields["name"].disabled = True
@@ -505,7 +508,19 @@ class PreferenceForm(forms.ModelForm):
 
     class Meta:
         model = UserPreference
-        fields = ("dark_theme", "hide_balances")
+        fields = (
+            "dark_theme", "hide_balances", "year_end_month", "year_end_day",
+            "year_end_timezone",
+        )
+        labels = {
+            "year_end_month": "Financial year-end month",
+            "year_end_day": "Financial year-end day",
+            "year_end_timezone": "Financial year-end timezone",
+        }
+        help_texts = {
+            "year_end_day": "February 29 is not supported. Changes apply to the next year-end.",
+            "year_end_timezone": "IANA timezone, for example UTC or Asia/Karachi.",
+        }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

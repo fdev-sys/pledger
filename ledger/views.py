@@ -9,7 +9,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.views import PasswordChangeView
 from django.urls import reverse_lazy
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils.http import content_disposition_header
@@ -84,6 +84,7 @@ from .services import (
     update_transaction,
     update_local_transfer,
 )
+from .year_end import reschedule_year_ends
 
 
 def signup(request):
@@ -945,6 +946,9 @@ def transfer_request_cancel(request, transfer_id):
 @login_required
 def transaction_edit(request, entry_id):
     entry = get_object_or_404(Transaction, id=entry_id, user=request.user)
+    if entry.closing_boundary:
+        messages.error(request, "Year-end closing transactions are calculated automatically.")
+        return redirect("transaction_detail", entry_id=entry.id)
     if entry.transfer_id:
         transfer = entry.transfer
         if transfer.is_foreign or transfer.user_id != request.user.id:
@@ -1038,6 +1042,9 @@ def transaction_detail(request, entry_id):
 @require_POST
 def transaction_delete(request, entry_id):
     entry = get_object_or_404(Transaction, id=entry_id, user=request.user)
+    if entry.closing_boundary:
+        messages.error(request, "Year-end closing transactions cannot be deleted.")
+        return redirect("transaction_detail", entry_id=entry.id)
     if entry.transfer_id and entry.transfer.is_foreign:
         messages.error(request, "Accepted foreign transfers cannot be deleted.")
         return redirect("transaction_detail", entry_id=entry.id)
@@ -1320,7 +1327,7 @@ def transactions_export(request):
         writer.writerow((
             entry.transfer.public_id if entry.transfer_id and not entry.transfer.is_foreign else entry.public_id,
             entry.occurred_at.isoformat(timespec="seconds"),
-            ("Inter-user transfer" if entry.transfer.is_foreign else "Local transfer") if entry.transfer else entry.display_kind,
+            "Year-end closing" if entry.closing_boundary else (("Inter-user transfer" if entry.transfer.is_foreign else "Local transfer") if entry.transfer else entry.display_kind),
             entry.amount,
             entry.transfer.fee if entry.transfer_id and not entry.transfer.is_foreign else entry.fee,
             entry.narration,
@@ -1404,9 +1411,18 @@ class ProfilePasswordChangeView(LoginRequiredMixin, PasswordChangeView):
 @login_required
 def preferences(request):
     preference = ensure_user_setup(request.user)
+    old_settings = (
+        preference.year_end_month, preference.year_end_day, preference.year_end_timezone
+    )
     form = PreferenceForm(request.POST or None, instance=preference)
     if request.method == "POST" and form.is_valid():
-        form.save()
+        with transaction.atomic():
+            updated = form.save()
+            new_settings = (
+                updated.year_end_month, updated.year_end_day, updated.year_end_timezone
+            )
+            if old_settings != new_settings:
+                reschedule_year_ends(updated)
         messages.success(request, "Settings saved.")
         return redirect("preferences")
     return render(request, "ledger/settings.html", {"form": form})

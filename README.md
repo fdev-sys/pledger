@@ -19,6 +19,7 @@ Open `http://127.0.0.1:8000/`. A normal account can also be created at `/signup/
 
 - Per-user accounts, owners, groups, transactions, transfers, attachments, and reports
 - Set or edit a transaction's date and time (UTC); leave it blank to use the current time
+- Optionally reset an account at financial year-end with an automatic, recalculated closing entry
 - Edit regular transactions and both sides of local transfers from transaction history
 - Local transfers appear once in transaction history and exports while both account entries are retained
 - Entity, liability, and representational Proxy accounts
@@ -50,6 +51,27 @@ BLOBs. The source database remains unchanged.
 
 ```powershell
 .venv\Scripts\python.exe manage.py test ledger -v 2
+```
+
+## Financial Year-End Closing
+
+Set the financial year-end month, day, and IANA timezone in Settings (defaults:
+31 December, UTC). Enable the year-end reset on each account that needs it.
+The first closing is at the next year-end; archived accounts continue to close.
+Changing settings reschedules the next closing without changing earlier boundaries.
+February 29 is not supported as a year-end date.
+
+Each closing is a visible adjustment, including when the balance is already zero.
+It is recalculated when earlier transactions or opening balances change. Closing
+entries cannot be edited or deleted directly, and are included in deposit and
+withdrawal totals. Existing financial snapshots remain frozen. Transaction input
+and display continue to use UTC; the configured timezone determines the closing boundary.
+
+Due closings are caught up when the owner next uses the application. For timely
+closings without user activity, configure the hosting scheduler to run regularly:
+
+```sh
+uv run python manage.py close_financial_years
 ```
 
 ## Hosting
@@ -95,7 +117,7 @@ Use HTTPS and keep `DB_*` values in the hosting platform's secret environment
 settings. They are never read from browser-side code.
 
 
-## Archived Flet Implementation
+## Archived Flet Implementation [Now removed]
 
 The retired Flet source, generated Flutter/Flet build, and original Flet tests are
 preserved under [legacy/flet](legacy/flet). They are no longer part of the active
