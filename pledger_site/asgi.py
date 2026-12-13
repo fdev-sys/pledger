@@ -16,6 +16,10 @@ os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'pledger_site.settings')
 
 django_application = get_asgi_application()
 
+from .startup import run_startup_migrations
+
+run_startup_migrations()
+
 VALID_HEADER_NAME = re.compile(rb"^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$")
 
 

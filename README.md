@@ -80,8 +80,10 @@ uv run python manage.py migrate && uv run uvicorn pledger_site.asgi:application 
 
 The explicit ASGI interface avoids Uvicorn's WSGI compatibility adapter, while
 `--no-date-header` avoids malformed generated date headers on Wasmer/WASI.
-Run migrations at startup so the MySQL credentials are available when Django
-connects. For local Windows usage, replace the start command with
+Pledger's production ASGI and WSGI entry points also run pending migrations during
+startup, so a deployment cannot serve new routes against an old schema. Set
+`DJANGO_RUN_MIGRATIONS_ON_STARTUP=0` only when migrations are handled by a separate
+release job. For local Windows usage, replace the start command with
 `.venv\Scripts\python.exe manage.py runserver`.
 
 Use HTTPS and keep `DB_*` values in the hosting platform's secret environment

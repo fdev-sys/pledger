@@ -14,6 +14,11 @@ from django.core.wsgi import get_wsgi_application
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "pledger_site.settings")
 app = get_wsgi_application()
+
+from .startup import run_startup_migrations
+
+run_startup_migrations()
+
 VALID_HEADER_NAME = re.compile(r"^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$")
 
 
