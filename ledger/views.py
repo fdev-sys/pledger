@@ -1,6 +1,7 @@
 import csv
 import secrets
 from decimal import Decimal
+from itertools import zip_longest
 
 from django.contrib import messages
 from django.contrib.auth import get_user_model, login
@@ -647,10 +648,8 @@ def account_create(request):
     return render(request, "ledger/form.html", {"form": form, "title": "Create account"})
 
 
-@login_required
-def account_detail(request, account_id):
-    account = get_object_or_404(Account, id=account_id, user=request.user)
-    entries = account.transactions.filter(user=request.user).select_related("transfer")
+def account_ledger_rows(account):
+    entries = account.transactions.filter(user=account.user).select_related("transfer")
     deposits = []
     withdrawals = []
     for entry in entries:
@@ -660,9 +659,67 @@ def account_detail(request, account_id):
             withdrawals.append({
                 "entry": entry, "amount": entry.fee, "description": f"Fee: {entry.narration}"
             })
+    return deposits, withdrawals
+
+
+@login_required
+def account_detail(request, account_id):
+    account = get_object_or_404(Account, id=account_id, user=request.user)
+    deposits, withdrawals = account_ledger_rows(account)
     return render(request, "ledger/account_detail.html", {
         "account": account, "deposits": deposits, "withdrawals": withdrawals,
     })
+
+
+def csv_text(value):
+    text = str(value)
+    stripped = text.lstrip()
+    prefix = text[:len(text) - len(stripped)]
+    if any(character in prefix for character in "\t\r\n") or stripped.startswith(("=", "+", "-", "@")):
+        return "'" + text
+    return text
+
+
+@login_required
+def account_export(request, account_id):
+    account = get_object_or_404(Account, id=account_id, user=request.user)
+    deposits, withdrawals = account_ledger_rows(account)
+    response = HttpResponse(content_type="text/csv; charset=utf-8")
+    response["Content-Disposition"] = content_disposition_header(
+        "attachment", f"account-{account.id}-ledger.csv"
+    )
+    response.write("\ufeff")
+    writer = csv.writer(response)
+    writer.writerow(("Account", csv_text(account.account_code), csv_text(account.name)))
+    writer.writerow(("Timezone", timezone.get_current_timezone_name()))
+    writer.writerow(("Opening balance", account.opening_balance, "Current balance", account.current_balance))
+    writer.writerow(())
+    writer.writerow(("Deposits", "", "", "", "Withdrawals and fees"))
+    writer.writerow(("Date", "Transaction ID", "Description", "Amount") * 2)
+
+    def report_rows(rows, opening, description):
+        if opening:
+            yield ("", "", description, opening)
+        for row in rows:
+            entry = row["entry"]
+            yield (
+                timezone.localtime(entry.occurred_at).isoformat(timespec="seconds"),
+                csv_text(entry.transfer.public_id if entry.transfer_id and not entry.transfer.is_foreign else entry.public_id),
+                csv_text(row["description"]),
+                row["amount"],
+            )
+
+    left = report_rows(deposits, account.opening_deposit, "Opening deposit")
+    right = report_rows(withdrawals, account.opening_withdrawal, "Opening withdrawal")
+    for deposit, withdrawal in zip_longest(left, right, fillvalue=("", "", "", "")):
+        writer.writerow((*deposit, *withdrawal))
+    writer.writerow((
+        "", "", "Total deposits",
+        account.opening_deposit + sum((row["amount"] for row in deposits), Decimal("0")),
+        "", "", "Total withdrawals and fees",
+        account.opening_withdrawal + sum((row["amount"] for row in withdrawals), Decimal("0")),
+    ))
+    return response
 
 
 @login_required

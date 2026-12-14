@@ -546,6 +546,65 @@ class TransactionDateTimeTests(TestCase):
 
 
 class AccountDetailTests(TestCase):
+    def test_account_export_t_layout_timezone_totals_and_access(self):
+        user = get_user_model().objects.create_user("export-owner")
+        other = get_user_model().objects.create_user("export-other")
+        preference = ensure_user_setup(user)
+        preference.year_end_timezone = "Asia/Karachi"
+        preference.save()
+        cash = Account.objects.get(user=user, account_code="CASH")
+        cash.name = "=Unsafe account"
+        cash.opening_deposit = Decimal("100")
+        cash.opening_withdrawal = Decimal("5")
+        cash.save()
+        instant = datetime(2020, 5, 4, 19, 30, tzinfo=datetime_timezone.utc)
+        deposit = create_transaction(
+            user=user, account=cash, kind=Transaction.DEPOSIT, amount=20, fee=2,
+            narration="=Unsafe narration", occurred_at=instant,
+        )
+        create_transaction(
+            user=user, account=cash, kind=Transaction.WITHDRAWAL, amount=30, fee=3,
+            narration="Withdrawal", occurred_at=instant,
+        )
+        cash.active = False
+        cash.save()
+        self.client.force_login(user)
+        url = reverse("account_export", args=(cash.id,))
+        self.assertContains(self.client.get(reverse("account_detail", args=(cash.id,))), url)
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("attachment", response["Content-Disposition"])
+        rows = list(csv.reader(io.StringIO(response.content.decode("utf-8-sig"))))
+        self.assertEqual(rows[0], ["Account", "CASH", "'=Unsafe account"])
+        self.assertEqual(rows[1], ["Timezone", "Asia/Karachi"])
+        self.assertEqual(rows[2], ["Opening balance", "95.00", "Current balance", "80.00"])
+        self.assertEqual(rows[4], ["Deposits", "", "", "", "Withdrawals and fees"])
+        self.assertEqual(rows[6], ["", "", "Opening deposit", "100.00", "", "", "Opening withdrawal", "5.00"])
+        self.assertIn(
+            ["2020-05-05T00:30:00+05:00", deposit.public_id, "'=Unsafe narration", "20.00"],
+            [row[:4] for row in rows[7:-1]],
+        )
+        self.assertEqual(
+            [row[6] for row in rows[7:-1]],
+            ["Withdrawal", "Fee: Withdrawal", "Fee: =Unsafe narration"],
+        )
+        self.assertEqual(rows[-1], ["", "", "Total deposits", "120.00", "", "", "Total withdrawals and fees", "40.00"])
+        self.client.force_login(other)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.client.logout()
+        self.assertEqual(self.client.get(url).status_code, 302)
+
+    def test_empty_account_export_has_zero_totals(self):
+        user = get_user_model().objects.create_user("empty-export-owner")
+        ensure_user_setup(user)
+        account = Account.objects.get(user=user, account_code="CASH")
+        self.client.force_login(user)
+        response = self.client.get(reverse("account_export", args=(account.id,)))
+        rows = list(csv.reader(io.StringIO(response.content.decode("utf-8-sig"))))
+        self.assertEqual(len(rows), 7)
+        self.assertEqual(Decimal(rows[-1][3]), Decimal("0"))
+        self.assertEqual(Decimal(rows[-1][7]), Decimal("0"))
+
     def test_account_ledger_includes_both_transfer_sides_opening_and_fees(self):
         user = get_user_model().objects.create_user("ledger-owner")
         other = get_user_model().objects.create_user("ledger-other")
@@ -572,6 +631,18 @@ class AccountDetailTests(TestCase):
         self.assertEqual(len(page.context["withdrawals"]), 3)
         bank_page = self.client.get(reverse("account_detail", args=(bank.id,)))
         self.assertEqual(bank_page.context["deposits"][0]["entry"], transfer.transactions.get(account=bank))
+        bank_csv = self.client.get(reverse("account_export", args=(bank.id,)))
+        bank_rows = list(csv.reader(io.StringIO(bank_csv.content.decode("utf-8-sig"))))
+        self.assertIn(
+            [transfer.public_id, "To bank", "30.00"],
+            [row[1:4] for row in bank_rows[6:-1]],
+        )
+        cash_csv = self.client.get(reverse("account_export", args=(cash.id,)))
+        cash_rows = list(csv.reader(io.StringIO(cash_csv.content.decode("utf-8-sig"))))
+        self.assertIn(
+            [transfer.public_id, "To bank", "30.00"],
+            [row[5:8] for row in cash_rows[6:-1]],
+        )
         cash.active = False
         cash.save()
         self.assertEqual(self.client.get(url).status_code, 200)

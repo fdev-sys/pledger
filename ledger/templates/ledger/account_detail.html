@@ -3,7 +3,7 @@
 {% block content %}
 <div class="page-heading">
   <div><h1>{{ account.name }}</h1><p class="muted">{{ account.account_code }} · {% if account.active %}Active{% else %}Archived{% endif %}</p></div>
-  <div class="actions">{% if account.active %}<a class="button secondary" href="{% url 'account_edit' account.id %}">Edit account</a>{% endif %}<a href="{% url 'account_list' %}">Back to accounts</a></div>
+  <div class="actions"><a class="button" href="{% url 'account_export' account.id %}">Export T-account CSV</a>{% if account.active %}<a class="button secondary" href="{% url 'account_edit' account.id %}">Edit account</a>{% endif %}<a href="{% url 'account_list' %}">Back to accounts</a></div>
 </div>
 <section class="box">
   <p>Opening balance: <strong>{{ account.opening_balance }}</strong> · Current balance: <strong>{{ account.current_balance }}</strong></p>
