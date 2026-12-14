@@ -13,6 +13,7 @@ from django.db import models, transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils.http import content_disposition_header
+from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from .forms import (
@@ -271,7 +272,7 @@ def project_export(request, project_id):
     for entry in ProjectEntry.objects.filter(project=project).select_related("source_account", "destination_account"):
         rows.append((entry.occurred_at, "Internal", entry.source_account.name if entry.source_account else "Project pool", entry.destination_account.name if entry.destination_account else "Project pool", entry.amount, 0, entry.narration))
     for row in sorted(rows, key=lambda item: item[0], reverse=True):
-        writer.writerow(row)
+        writer.writerow((timezone.localtime(row[0]), *row[1:]))
     return response
 
 
@@ -644,6 +645,24 @@ def account_create(request):
             messages.success(request, "Account created.")
             return redirect("account_list")
     return render(request, "ledger/form.html", {"form": form, "title": "Create account"})
+
+
+@login_required
+def account_detail(request, account_id):
+    account = get_object_or_404(Account, id=account_id, user=request.user)
+    entries = account.transactions.filter(user=request.user).select_related("transfer")
+    deposits = []
+    withdrawals = []
+    for entry in entries:
+        row = {"entry": entry, "amount": entry.amount, "description": entry.narration}
+        (deposits if entry.kind == Transaction.DEPOSIT else withdrawals).append(row)
+        if entry.fee:
+            withdrawals.append({
+                "entry": entry, "amount": entry.fee, "description": f"Fee: {entry.narration}"
+            })
+    return render(request, "ledger/account_detail.html", {
+        "account": account, "deposits": deposits, "withdrawals": withdrawals,
+    })
 
 
 @login_required
@@ -1217,9 +1236,10 @@ def snapshot_export(request, snapshot_id):
         id=snapshot_id,
         user=request.user,
     )
+    captured_at = timezone.localtime(snapshot.captured_at)
     response = HttpResponse(content_type="text/csv; charset=utf-8")
     response["Content-Disposition"] = content_disposition_header(
-        "attachment", f"snapshot-{snapshot.captured_at:%Y%m%d-%H%M%S}.csv"
+        "attachment", f"snapshot-{captured_at:%Y%m%d-%H%M%S}.csv"
     )
     response.write("\ufeff")
     writer = csv.writer(response)
@@ -1245,7 +1265,7 @@ def snapshot_export(request, snapshot_id):
         writer.writerow(
             (
                 snapshot.name,
-                snapshot.captured_at,
+                captured_at,
                 entry.get_category_display(),
                 entry.parent_name,
                 entry.name,
@@ -1270,7 +1290,7 @@ def snapshot_export(request, snapshot_id):
         writer.writerow(
             (
                 snapshot.name,
-                snapshot.captured_at,
+                captured_at,
                 "Summary",
                 "",
                 name,
@@ -1326,7 +1346,7 @@ def transactions_export(request):
             counterparty_account = f"{counterparty.account_code} - {counterparty.name}"
         writer.writerow((
             entry.transfer.public_id if entry.transfer_id and not entry.transfer.is_foreign else entry.public_id,
-            entry.occurred_at.isoformat(timespec="seconds"),
+            timezone.localtime(entry.occurred_at).isoformat(timespec="seconds"),
             "Year-end closing" if entry.closing_boundary else (("Inter-user transfer" if entry.transfer.is_foreign else "Local transfer") if entry.transfer else entry.display_kind),
             entry.amount,
             entry.transfer.fee if entry.transfer_id and not entry.transfer.is_foreign else entry.fee,

@@ -10,6 +10,7 @@
     <p>{{ form.source_account.errors }}{{ form.source_account.label_tag }} {{ form.source_account }}</p>
     <p id="local-destination">{{ form.destination_account.errors }}{{ form.destination_account.label_tag }} {{ form.destination_account }}</p>
     <p id="foreign-destination" hidden>{{ form.foreign_destination.errors }}{{ form.foreign_destination.label_tag }} {{ form.foreign_destination }}</p>
+    <p>{{ form.occurred_at.errors }}{{ form.occurred_at.label_tag }} {{ form.occurred_at }} <span class="helptext">{{ form.occurred_at.help_text }}</span></p>
     <p>{{ form.amount.errors }}{{ form.amount.label_tag }} {{ form.amount }}</p>
     <p>{{ form.fee.errors }}{{ form.fee.label_tag }} {{ form.fee }}</p>
     <p>{{ form.label.errors }}{{ form.label.label_tag }} {{ form.label }}</p>

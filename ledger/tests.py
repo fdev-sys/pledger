@@ -1,5 +1,6 @@
 import csv
 import io
+import os
 import sqlite3
 import tempfile
 from contextlib import closing
@@ -17,7 +18,9 @@ from django.urls import reverse
 from django.utils import timezone
 
 from pledger_site.middleware import SafeResponseHeadersMiddleware
-from pledger_site.asgi import sanitize_header_value
+
+with patch.dict(os.environ, {"DJANGO_RUN_MIGRATIONS_ON_STARTUP": "0"}):
+    from pledger_site.asgi import sanitize_header_value
 
 from .models import (
     Account,
@@ -458,6 +461,122 @@ class TransactionDateTimeTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.context["form"].has_error("occurred_at"))
         self.assertFalse(Transaction.objects.filter(user=self.user).exists())
+
+    def test_timezone_applies_to_input_display_filter_edit_and_export(self):
+        preference = ensure_user_setup(self.user)
+        preference.year_end_timezone = "Asia/Karachi"
+        preference.save()
+        response = self.client.post(reverse("transaction_create"), {
+            **self.data, "occurred_at": "2020-05-05T00:30:12",
+        })
+        entry = Transaction.objects.get(narration="Historical entry")
+        self.assertRedirects(response, reverse("transaction_detail", args=(entry.id,)))
+        self.assertEqual(entry.occurred_at, datetime(2020, 5, 4, 19, 30, 12, tzinfo=datetime_timezone.utc))
+        page = self.client.get(reverse("transaction_list"), {"start": "2020-05-05", "end": "2020-05-05"})
+        self.assertContains(page, "2020-05-05 00:30")
+        self.assertEqual(list(page.context["transactions"]), [entry])
+        self.assertContains(self.client.get(reverse("transaction_edit", args=(entry.id,))), 'value="2020-05-05T00:30:12"')
+        export = self.client.get(reverse("transactions_export"), {"start": "2020-05-05"})
+        self.assertContains(export, "2020-05-05T00:30:12+05:00")
+        self.assertContains(
+            self.client.get(reverse("account_detail", args=(self.cash.id,))), "2020-05-05 00:30"
+        )
+        self.assertEqual(timezone.get_current_timezone_name(), "UTC")
+
+    def test_timezone_applies_to_project_and_snapshot_exports(self):
+        preference = ensure_user_setup(self.user)
+        preference.year_end_timezone = "Asia/Karachi"
+        preference.save()
+        project = Project.objects.create(user=self.user, code="P", name="Project")
+        instant = datetime(2020, 5, 4, 19, 30, tzinfo=datetime_timezone.utc)
+        with patch("django.utils.timezone.now", return_value=instant):
+            fund_project(project=project, source_account=self.cash, amount=10, narration="Funding")
+            snapshot = capture_financial_snapshot(user=self.user, name="Snapshot", ledger_accounts=[self.cash])
+        project_csv = self.client.get(reverse("project_export", args=(project.id,)))
+        self.assertContains(project_csv, "2020-05-05 00:30:00+05:00")
+        snapshot_csv = self.client.get(reverse("snapshot_export", args=(snapshot.id,)))
+        self.assertContains(snapshot_csv, "2020-05-05 00:30:00+05:00")
+        self.assertIn("snapshot-20200505-003000.csv", snapshot_csv["Content-Disposition"])
+
+    def test_settings_no_longer_offer_balance_hiding(self):
+        page = self.client.get(reverse("preferences"))
+        self.assertNotContains(page, "hide_balances")
+        self.assertContains(page, "Timezone")
+
+    def test_ambiguous_and_nonexistent_local_times_are_rejected(self):
+        preference = ensure_user_setup(self.user)
+        preference.year_end_timezone = "America/New_York"
+        preference.save()
+        for value in ("2024-03-10T02:30", "2024-11-03T01:30"):
+            with self.subTest(value=value):
+                response = self.client.post(reverse("transaction_create"), {
+                    **self.data, "occurred_at": value,
+                })
+                self.assertTrue(response.context["form"].has_error("occurred_at"))
+        self.assertFalse(Transaction.objects.filter(user=self.user).exists())
+
+    def test_new_local_transfer_uses_submitted_time_or_now(self):
+        preference = ensure_user_setup(self.user)
+        preference.year_end_timezone = "Asia/Karachi"
+        preference.save()
+        bank = Account.objects.create(user=self.user, account_code="BANK", name="Bank")
+        data = {
+            "source_account": self.cash.id, "destination_account": bank.id,
+            "amount": "10", "fee": "1", "label": "general", "narration": "Transfer",
+        }
+        page = self.client.get(reverse("transfer_create"))
+        self.assertContains(page, 'type="datetime-local"')
+        self.assertContains(page, "Time zone: Asia/Karachi.")
+        response = self.client.post(reverse("transfer_create"), {
+            **data, "occurred_at": "2020-05-05T00:30",
+        })
+        transfer = Transfer.objects.get(narration="Transfer")
+        self.assertEqual(response.status_code, 302)
+        expected = datetime(2020, 5, 4, 19, 30, tzinfo=datetime_timezone.utc)
+        self.assertEqual(transfer.occurred_at, expected)
+        self.assertEqual(set(transfer.transactions.values_list("occurred_at", flat=True)), {expected})
+        before = timezone.now()
+        response = self.client.post(reverse("transfer_create"), {**data, "occurred_at": ""})
+        after = timezone.now()
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(before <= Transfer.objects.latest("id").occurred_at <= after)
+        response = self.client.post(reverse("transfer_create"), {**data, "occurred_at": "invalid"})
+        self.assertTrue(response.context["form"].has_error("occurred_at"))
+        self.assertEqual(Transfer.objects.count(), 2)
+
+
+class AccountDetailTests(TestCase):
+    def test_account_ledger_includes_both_transfer_sides_opening_and_fees(self):
+        user = get_user_model().objects.create_user("ledger-owner")
+        other = get_user_model().objects.create_user("ledger-other")
+        ensure_user_setup(user)
+        cash = Account.objects.get(user=user, account_code="CASH")
+        cash.opening_deposit = Decimal("100")
+        cash.opening_withdrawal = Decimal("5")
+        cash.save()
+        bank = Account.objects.create(user=user, account_code="BANK", name="Bank")
+        deposit = create_transaction(user=user, account=cash, kind=Transaction.DEPOSIT,
+                                     amount=20, fee=2, narration="Deposit")
+        transfer = create_transfer(user=user, source_account=cash, destination_account=bank,
+                                   amount=30, fee=3, narration="To bank")
+        self.client.force_login(user)
+        url = reverse("account_detail", args=(cash.id,))
+        self.assertContains(self.client.get(reverse("account_list")), url)
+        page = self.client.get(url)
+        self.assertContains(page, "Opening deposit")
+        self.assertContains(page, "Opening withdrawal")
+        self.assertContains(page, "Fee: Deposit")
+        self.assertContains(page, "Fee: To bank")
+        self.assertContains(page, "80.00")
+        self.assertEqual([row["entry"] for row in page.context["deposits"]], [deposit])
+        self.assertEqual(len(page.context["withdrawals"]), 3)
+        bank_page = self.client.get(reverse("account_detail", args=(bank.id,)))
+        self.assertEqual(bank_page.context["deposits"][0]["entry"], transfer.transactions.get(account=bank))
+        cash.active = False
+        cash.save()
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.client.force_login(other)
+        self.assertEqual(self.client.get(url).status_code, 404)
 
 
 class TransactionEditingTests(TestCase):
@@ -1257,6 +1376,27 @@ class ConnectionTransferTests(TestCase):
         connection = send_connection_request(requester=self.alice, username="bob")
         decide_connection(connection=connection, user=self.bob, accept=True)
         return connection
+
+    def test_foreign_transfer_preserves_requested_time_for_both_users(self):
+        self.connect()
+        preference = ensure_user_setup(self.alice)
+        preference.year_end_timezone = "Asia/Karachi"
+        preference.save()
+        self.client.force_login(self.alice)
+        response = self.client.post(reverse("transfer_create"), {
+            "foreign_transaction": "on", "source_account": self.alice_cash.id,
+            "foreign_destination": self.bob_cash.id, "amount": "10", "fee": "1",
+            "label": "general", "narration": "Dated foreign transfer",
+            "occurred_at": "2020-05-05T00:30", "idempotency_token": "dated-request",
+        })
+        self.assertRedirects(response, reverse("transfer_requests"))
+        transfer = Transfer.objects.get(idempotency_token="dated-request")
+        expected = datetime(2020, 5, 4, 19, 30, tzinfo=datetime_timezone.utc)
+        self.assertEqual(transfer.occurred_at, expected)
+        respond_to_foreign_transfer(transfer=transfer, user=self.bob, accept=True)
+        self.assertEqual(set(transfer.transactions.values_list("occurred_at", flat=True)), {expected})
+        self.client.force_login(self.bob)
+        self.assertContains(self.client.get(reverse("transaction_list")), "2020-05-04 19:30")
 
     def test_accepted_foreign_transfers_are_not_editable(self):
         self.connect()

@@ -124,6 +124,7 @@ class TransferForm(forms.Form):
     foreign_destination = PublicAccountChoiceField(
         queryset=Account.objects.none(), required=False, label="Public account"
     )
+    occurred_at = TransactionForm.base_fields["occurred_at"]
     amount = forms.DecimalField(max_digits=18, decimal_places=2, min_value=0.01)
     fee = forms.DecimalField(max_digits=18, decimal_places=2, min_value=0, initial=0)
     label = forms.ChoiceField(choices=Transfer.LABEL_CHOICES)
@@ -138,6 +139,9 @@ class TransferForm(forms.Form):
         self.fields["source_account"].queryset = accounts
         self.fields["destination_account"].queryset = accounts
         self.fields["foreign_destination"].queryset = public_accounts_for_connections(user)
+        self.fields["occurred_at"].help_text = (
+            f"Time zone: {timezone.get_current_timezone_name()}. Leave blank to use the current time."
+        )
 
     def clean(self):
         cleaned = super().clean()
@@ -152,8 +156,6 @@ class TransferForm(forms.Form):
 
 
 class LocalTransferEditForm(TransferForm):
-    occurred_at = TransactionForm.base_fields["occurred_at"]
-
     def __init__(self, *args, user=None, transfer, **kwargs):
         super().__init__(*args, user=user, **kwargs)
         for field in ("foreign_transaction", "foreign_destination", "idempotency_token"):
@@ -166,9 +168,6 @@ class LocalTransferEditForm(TransferForm):
             Q(active=True) | Q(pk=transfer.destination_account_id)
         )
         self.fields["destination_account"].required = True
-        self.fields["occurred_at"].help_text = (
-            f"Time zone: {timezone.get_current_timezone_name()}. Leave blank to use the current time."
-        )
 
 
 class ConnectionRequestForm(forms.Form):
@@ -509,17 +508,17 @@ class PreferenceForm(forms.ModelForm):
     class Meta:
         model = UserPreference
         fields = (
-            "dark_theme", "hide_balances", "year_end_month", "year_end_day",
+            "dark_theme", "year_end_month", "year_end_day",
             "year_end_timezone",
         )
         labels = {
             "year_end_month": "Financial year-end month",
             "year_end_day": "Financial year-end day",
-            "year_end_timezone": "Financial year-end timezone",
+            "year_end_timezone": "Timezone",
         }
         help_texts = {
             "year_end_day": "February 29 is not supported. Changes apply to the next year-end.",
-            "year_end_timezone": "IANA timezone, for example UTC or Asia/Karachi.",
+            "year_end_timezone": "IANA timezone used for dates, times and financial year-end, for example UTC or Asia/Karachi.",
         }
 
     def __init__(self, *args, **kwargs):

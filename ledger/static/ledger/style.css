@@ -197,6 +197,10 @@ h3 { font-size: 14px; }
 .summary-grid .box span { display: block; color: var(--muted); font-size: 12px; font-weight: 600; }
 .summary-grid .box strong { display: block; margin-top: 10px; font: 500 24px/1.2 "IBM Plex Mono", monospace; }
 .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 6px; }
+.account-ledger { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 800px) {
+  .account-ledger { grid-template-columns: 1fr; }
+}
 table { width: 100%; border-collapse: collapse; white-space: nowrap; }
 th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
 th { background: var(--surface-muted); color: var(--muted); font-size: 11px; font-weight: 700; text-transform: uppercase; }

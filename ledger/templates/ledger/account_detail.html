@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}{{ account.name }} | Pledger{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div><h1>{{ account.name }}</h1><p class="muted">{{ account.account_code }} · {% if account.active %}Active{% else %}Archived{% endif %}</p></div>
+  <div class="actions">{% if account.active %}<a class="button secondary" href="{% url 'account_edit' account.id %}">Edit account</a>{% endif %}<a href="{% url 'account_list' %}">Back to accounts</a></div>
+</div>
+<section class="box">
+  <p>Opening balance: <strong>{{ account.opening_balance }}</strong> · Current balance: <strong>{{ account.current_balance }}</strong></p>
+  <div class="account-ledger">
+    <div>
+      <h2>Deposits</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Date</th><th>Transaction</th><th>Amount</th></tr></thead>
+        <tbody>
+          {% if account.opening_deposit %}<tr><td>—</td><td>Opening deposit</td><td>{{ account.opening_deposit }}</td></tr>{% endif %}
+          {% for row in deposits %}<tr><td>{{ row.entry.occurred_at|date:"Y-m-d H:i" }}</td><td><a href="{% url 'transaction_detail' row.entry.id %}">{{ row.description }}</a></td><td>{{ row.amount }}</td></tr>{% empty %}{% if not account.opening_deposit %}<tr><td colspan="3">No deposits.</td></tr>{% endif %}{% endfor %}
+        </tbody>
+      </table></div>
+    </div>
+    <div>
+      <h2>Withdrawals and fees</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Date</th><th>Transaction</th><th>Amount</th></tr></thead>
+        <tbody>
+          {% if account.opening_withdrawal %}<tr><td>—</td><td>Opening withdrawal</td><td>{{ account.opening_withdrawal }}</td></tr>{% endif %}
+          {% for row in withdrawals %}<tr><td>{{ row.entry.occurred_at|date:"Y-m-d H:i" }}</td><td><a href="{% url 'transaction_detail' row.entry.id %}">{{ row.description }}</a></td><td>{{ row.amount }}</td></tr>{% empty %}{% if not account.opening_withdrawal %}<tr><td colspan="3">No withdrawals or fees.</td></tr>{% endif %}{% endfor %}
+        </tbody>
+      </table></div>
+    </div>
+  </div>
+</section>
+{% endblock %}

@@ -208,7 +208,6 @@ class Command(BaseCommand):
                         for row in source.execute("SELECT * FROM app_settings")
                     }
                 preference.dark_theme = settings.get("dark_theme") == "1"
-                preference.hide_balances = settings.get("hide_balances") == "1"
                 try:
                     limit = int(settings.get("attachment_limit_bytes", 10 * 1024 * 1024))
                     if limit > 0:

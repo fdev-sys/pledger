@@ -15,9 +15,9 @@
 </section>
 {% endif %}
 <section class="summary-grid">
-  <div class="box"><span>Total deposits</span><strong>{% if preference.hide_balances %}Hidden{% else %}{{ summary.deposits }}{% endif %}</strong></div>
-  <div class="box"><span>Total withdrawals</span><strong>{% if preference.hide_balances %}Hidden{% else %}{{ summary.withdrawals }}{% endif %}</strong></div>
-  <div class="box"><span>Net balance</span><strong>{% if preference.hide_balances %}Hidden{% else %}{{ summary.balance }}{% endif %}</strong></div>
+  <div class="box"><span>Total deposits</span><strong>{{ summary.deposits }}</strong></div>
+  <div class="box"><span>Total withdrawals</span><strong>{{ summary.withdrawals }}</strong></div>
+  <div class="box"><span>Net balance</span><strong>{{ summary.balance }}</strong></div>
   <div class="box"><span>Active accounts</span><strong>{{ summary.account_count }}</strong></div>
 </section>
 <section class="box">
@@ -33,7 +33,7 @@
           <td>{% if entry.transfer and not entry.transfer.is_foreign %}{{ entry.transfer.source_account }} &rarr; {{ entry.transfer.destination_account }}{% else %}{{ entry.account }}{% endif %}</td>
           <td>{% if entry.closing_boundary %}<span class="badge badge-muted">Year-end closing</span>{% elif entry.transfer and entry.transfer.is_foreign %}<span class="badge">Inter-user</span>{% elif entry.transfer %}<span class="badge badge-muted">Local transfer</span>{% else %}{{ entry.display_kind }}{% endif %}</td>
           <td>{{ entry.narration }}</td>
-          <td>{% if preference.hide_balances %}Hidden{% else %}{{ entry.amount }}{% endif %}</td>
+          <td>{{ entry.amount }}</td>
         </tr>
       {% empty %}<tr><td colspan="6">No transactions yet.</td></tr>{% endfor %}
       </tbody>

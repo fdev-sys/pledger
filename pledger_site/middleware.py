@@ -1,4 +1,7 @@
 import re
+from zoneinfo import ZoneInfo
+
+from django.utils import timezone
 
 
 VALID_HEADER_NAME = re.compile(r"^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$")
@@ -43,3 +46,20 @@ class YearEndClosingMiddleware:
 
             process_due_year_ends(user=request.user)
         return self.get_response(request)
+
+
+class UserTimezoneMiddleware:
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        if request.user.is_authenticated:
+            from ledger.models import UserPreference
+
+            zone = UserPreference.objects.filter(user=request.user).values_list(
+                "year_end_timezone", flat=True
+            ).first()
+        else:
+            zone = None
+        with timezone.override(ZoneInfo(zone) if zone else None):
+            return self.get_response(request)

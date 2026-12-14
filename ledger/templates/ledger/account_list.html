@@ -24,13 +24,13 @@
       <tbody>
       {% for account in accounts %}
         <tr>
-          <td>{{ account.account_code }}</td>
-          <td>{{ account.name }}</td>
+          <td><a href="{% url 'account_detail' account.id %}">{{ account.account_code }}</a></td>
+          <td><a href="{% url 'account_detail' account.id %}">{{ account.name }}</a></td>
           <td>{{ account.account_type }}</td>
           <td>{% if account.is_public %}Public to connections{% else %}Private{% endif %}</td>
           <td>{{ account.owner|default:"-" }}</td>
           <td>{{ account.group|default:"-" }}</td>
-          <td>{% if preference.hide_balances %}Hidden{% else %}{{ account.current_balance }}{% endif %}</td>
+          <td>{{ account.current_balance }}</td>
           <td>{% if account.active %}Active{% else %}Archived{% endif %}</td>
           <td>
             {% if account.active %}<a href="{% url 'account_edit' account.id %}">Edit</a>{% endif %}

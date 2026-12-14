@@ -788,7 +788,6 @@ class UserPreference(models.Model):
         settings.AUTH_USER_MODEL, related_name="ledger_preference", on_delete=models.CASCADE
     )
     dark_theme = models.BooleanField(default=False)
-    hide_balances = models.BooleanField(default=False)
     attachment_limit_bytes = models.PositiveIntegerField(default=10 * 1024 * 1024)
     avatar_data = models.BinaryField(null=True, blank=True)
     avatar_mime_type = models.CharField(max_length=50, blank=True)

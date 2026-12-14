@@ -13,8 +13,8 @@
   <p><strong>Type</strong><br>{% if entry.closing_boundary %}<span class="badge badge-muted">Year-end closing</span>{% elif entry.transfer and entry.transfer.is_foreign %}<span class="badge">Inter-user transfer</span>{% elif entry.transfer %}<span class="badge badge-muted">Local transfer</span>{% else %}{{ entry.display_kind }}{% endif %}</p>
   <p><strong>Account</strong><br>{% if entry.transfer and not entry.transfer.is_foreign %}{{ entry.transfer.source_account }} &rarr; {{ entry.transfer.destination_account }}{% else %}{{ entry.account }}{% endif %}</p>
   <p><strong>Label</strong><br>{{ entry.label }}</p>
-  <p><strong>Amount</strong><br>{% if preference.hide_balances %}Hidden{% elif entry.transfer and not entry.transfer.is_foreign %}{{ entry.transfer.amount }}{% else %}{{ entry.signed_amount }}{% endif %}</p>
-  <p><strong>Fee</strong><br>{% if preference.hide_balances %}Hidden{% elif entry.transfer and not entry.transfer.is_foreign %}{{ entry.transfer.fee }}{% else %}{{ entry.fee }}{% endif %}</p>
+  <p><strong>Amount</strong><br>{% if entry.transfer and not entry.transfer.is_foreign %}{{ entry.transfer.amount }}{% else %}{{ entry.signed_amount }}{% endif %}</p>
+  <p><strong>Fee</strong><br>{% if entry.transfer and not entry.transfer.is_foreign %}{{ entry.transfer.fee }}{% else %}{{ entry.fee }}{% endif %}</p>
   <p><strong>Narration</strong><br>{{ entry.narration }}</p>
   {% if entry.transfer %}<p><strong>Transfer</strong><br>{{ entry.transfer.source_account }} to {{ entry.transfer.destination_account }}</p>{% endif %}
   {% if project_funding %}<p><strong>Project funding</strong><br><a href="{% url 'project_detail' project_funding.project.id %}">{{ project_funding.project }}</a></p>{% endif %}

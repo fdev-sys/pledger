@@ -198,11 +198,12 @@ def update_transaction(
 @transaction.atomic
 def create_transfer(
     *, user, source_account, destination_account, amount, narration, fee=0,
-    label="general",
+    label="general", occurred_at=None,
 ):
     amount = Decimal(str(amount))
     fee = Decimal(str(fee or 0))
-    occurred_at = timezone.now()
+    if occurred_at is None:
+        occurred_at = timezone.now()
     transfer = Transfer(
         user=user,
         public_id=public_transaction_id(occurred_at),
@@ -290,7 +291,7 @@ def update_local_transfer(
 @transaction.atomic
 def create_foreign_transfer(
     *, user, source_account, destination_account, amount, narration, fee=0,
-    label="general", idempotency_token="",
+    label="general", idempotency_token="", occurred_at=None,
 ):
     if source_account.user_id != user.id:
         raise ValidationError("Choose one of your accounts as the source.")
@@ -302,7 +303,8 @@ def create_foreign_transfer(
     existing = Transfer.objects.filter(user=user, idempotency_token=token).first()
     if existing:
         return existing
-    occurred_at = timezone.now()
+    if occurred_at is None:
+        occurred_at = timezone.now()
     transfer = Transfer(
         user=user,
         public_id=public_transaction_id(occurred_at),
