@@ -7,7 +7,8 @@
 </div>
 <section class="box">
   <p>
-    <strong>Type:</strong> {{ account.account_type }}
+    <strong>Account:</strong> {{ account.name }} ({{ account.account_code }})
+    · <strong>Type:</strong> {{ account.account_type }}
     {% if account.owner %} · <strong>Owner:</strong> {{ account.owner }}{% endif %}
     {% if account.group %} · <strong>Group:</strong> {{ account.group }}{% endif %}
     · <strong>Visibility:</strong> {% if account.is_public %}Public to connections{% else %}Private{% endif %}

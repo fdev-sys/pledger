@@ -659,6 +659,54 @@ class TransactionEditingTests(TestCase):
         self.bank = Account.objects.create(user=self.user, account_code="BANK", name="Bank")
         self.client.force_login(self.user)
 
+    def test_subtransactions_are_available_in_transaction_edit_menu(self):
+        entry = create_transaction(
+            user=self.user,
+            kind=Transaction.WITHDRAWAL,
+            account=self.cash,
+            amount=100,
+            label="expense",
+            narration="Shopping",
+        )
+        breakdown = TransactionBreakdown.objects.create(
+            transaction=entry,
+            description="Existing item",
+            amount=Decimal("40"),
+        )
+        edit_url = reverse("transaction_edit", args=(entry.id,))
+        response = self.client.get(edit_url)
+        self.assertContains(response, "Subtransactions")
+        self.assertContains(response, "Existing item")
+
+        response = self.client.post(edit_url, {
+            "kind": Transaction.WITHDRAWAL,
+            "account": self.cash.id,
+            "amount": "100",
+            "fee": "0",
+            "label": "expense",
+            "narration": "Shopping",
+            "occurred_at": "",
+            "breakdowns-TOTAL_FORMS": "2",
+            "breakdowns-INITIAL_FORMS": "1",
+            "breakdowns-MIN_NUM_FORMS": "0",
+            "breakdowns-MAX_NUM_FORMS": "1000",
+            "breakdowns-0-id": str(breakdown.id),
+            "breakdowns-0-transaction": str(entry.id),
+            "breakdowns-0-description": "Updated item",
+            "breakdowns-0-amount": "50",
+            "breakdowns-0-DELETE": "",
+            "breakdowns-1-id": "",
+            "breakdowns-1-transaction": str(entry.id),
+            "breakdowns-1-description": "New item",
+            "breakdowns-1-amount": "50",
+            "breakdowns-1-DELETE": "",
+        })
+        self.assertRedirects(response, reverse("transaction_detail", args=(entry.id,)))
+        breakdown.refresh_from_db()
+        self.assertEqual(breakdown.description, "Updated item")
+        self.assertEqual(breakdown.amount, Decimal("50"))
+        self.assertTrue(entry.breakdowns.filter(description="New item", amount=Decimal("50")).exists())
+
     def test_expense_subtransactions_validate_total_and_support_crud(self):
         entry = create_transaction(
             user=self.user,
@@ -731,15 +779,24 @@ class TransactionEditingTests(TestCase):
             "label": "expense",
             "narration": "Shopping",
             "occurred_at": "",
+            "breakdowns-TOTAL_FORMS": "1",
+            "breakdowns-INITIAL_FORMS": "1",
+            "breakdowns-MIN_NUM_FORMS": "0",
+            "breakdowns-MAX_NUM_FORMS": "1000",
+            "breakdowns-0-id": str(entry.breakdowns.get().id),
+            "breakdowns-0-description": "Groceries",
+            "breakdowns-0-amount": "80",
         })
         entry.refresh_from_db()
         self.assertEqual(entry.amount, Decimal("100"))
-        self.assertContains(response, "cannot be less")
+        self.assertContains(response, "cannot exceed")
 
     def test_account_detail_shows_account_context(self):
         self.cash.owner = AccountOwner.objects.create(user=self.user, name="Personal")
         self.cash.save()
         response = self.client.get(reverse("account_detail", args=(self.cash.id,)))
+        self.assertContains(response, "CASH")
+        self.assertContains(response, "Cash Account")
         self.assertContains(response, "Personal")
         self.assertContains(response, "Entity")
         self.assertContains(response, "Private")

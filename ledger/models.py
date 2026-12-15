@@ -422,12 +422,6 @@ class TransactionBreakdown(models.Model):
             or hasattr(self.transaction, "project_funding")
         ):
             raise ValidationError("Subtransactions are only allowed on regular expense transactions.")
-        breakdown_total = (
-            self.transaction.breakdowns.exclude(pk=self.pk).aggregate(total=Sum("amount"))["total"]
-            or Decimal("0")
-        )
-        if breakdown_total + self.amount > self.transaction.amount:
-            raise ValidationError("Subtransactions cannot exceed the transaction amount.")
 
     def save(self, *args, **kwargs):
         self.full_clean()

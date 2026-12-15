@@ -6,6 +6,26 @@
   <form method="post">
     {% csrf_token %}
     {{ form.as_p }}
+    {% if breakdown_formset %}
+      <fieldset class="breakdown-formset">
+        <legend>Subtransactions</legend>
+        {{ breakdown_formset.management_form }}
+        {{ breakdown_formset.non_form_errors }}
+        {% for breakdown_form in breakdown_formset %}
+          <div class="breakdown-row">
+            {% if breakdown_form.instance.pk %}<strong>Existing subtransaction</strong>{% endif %}
+            {{ breakdown_form.id }}
+            {{ breakdown_form.description.errors }}
+            <p>{{ breakdown_form.description.label_tag }} {{ breakdown_form.description }}</p>
+            {{ breakdown_form.amount.errors }}
+            <p>{{ breakdown_form.amount.label_tag }} {{ breakdown_form.amount }}</p>
+            {% if breakdown_form.instance.pk %}
+              <p>{{ breakdown_form.DELETE.label_tag }} {{ breakdown_form.DELETE }}</p>
+            {% endif %}
+          </div>
+        {% endfor %}
+      </fieldset>
+    {% endif %}
     <div class="actions">
       <button type="submit">Save</button>
       <button class="secondary" type="button" onclick="history.back()">Cancel</button>

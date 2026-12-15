@@ -1,4 +1,5 @@
 from django import forms
+from django.forms import BaseInlineFormSet, inlineformset_factory
 from django.contrib.auth.forms import UserCreationForm
 from django.contrib.auth.models import User
 from decimal import Decimal
@@ -233,6 +234,38 @@ class TransactionBreakdownForm(forms.ModelForm):
                     "Subtransactions cannot exceed the transaction amount.",
                 )
         return cleaned_data
+
+
+class TransactionBreakdownInlineFormSet(BaseInlineFormSet):
+    def clean(self):
+        super().clean()
+        if any(self.errors):
+            return
+        total = Decimal("0")
+        for form in self.forms:
+            if not hasattr(form, "cleaned_data"):
+                continue
+            cleaned_data = form.cleaned_data
+            if cleaned_data.get("DELETE"):
+                continue
+            amount = cleaned_data.get("amount")
+            if amount is not None:
+                total += amount
+        if self.instance.amount is not None and total > self.instance.amount:
+            raise forms.ValidationError(
+                "Subtransactions cannot exceed the transaction amount."
+            )
+
+
+TransactionBreakdownInlineFormSetFactory = inlineformset_factory(
+    Transaction,
+    TransactionBreakdown,
+    form=TransactionBreakdownForm,
+    formset=TransactionBreakdownInlineFormSet,
+    fields=("description", "amount"),
+    extra=1,
+    can_delete=True,
+)
 
 
 class ProjectForm(forms.ModelForm):

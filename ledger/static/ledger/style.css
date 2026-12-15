@@ -209,6 +209,10 @@ tbody tr:last-child td { border-bottom: 0; }
 tbody tr:hover td { background: var(--surface-raised); }
 form p { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 12px; align-items: start; }
 form label { color: var(--text); font-size: 13px; font-weight: 500; }
+.breakdown-formset { border: 1px solid var(--border); border-radius: 6px; margin: 18px 0; padding: 14px; }
+.breakdown-formset legend { padding: 0 6px; font-weight: 700; }
+.breakdown-row { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 12px; }
+.breakdown-row:first-of-type { border-top: 0; padding-top: 0; margin-top: 0; }
 input, select, textarea {
   width: 100%; min-height: 38px; border: 1px solid var(--border-strong); border-radius: 6px;
   outline: 0; background: var(--control); color: var(--text); padding: 8px 10px;

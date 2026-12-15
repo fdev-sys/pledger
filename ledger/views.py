@@ -39,6 +39,7 @@ from .forms import (
     ProjectFundingForm,
     RegistrationForm,
     TransactionBreakdownForm,
+    TransactionBreakdownInlineFormSetFactory,
     TransactionFilterForm,
     TransactionForm,
     TransferForm,
@@ -1071,17 +1072,62 @@ def transaction_edit(request, entry_id):
     form = TransactionForm(
         request.POST or None, user=request.user, current_account=entry.account, initial=initial
     )
+    eligible_for_breakdowns = (
+        entry.kind == Transaction.WITHDRAWAL
+        and not entry.transfer_id
+        and not entry.closing_boundary
+        and not ProjectFunding.objects.filter(source_transaction=entry).exists()
+    )
+    breakdown_formset = None
+    if eligible_for_breakdowns:
+        breakdown_formset = TransactionBreakdownInlineFormSetFactory(
+            request.POST or None,
+            instance=entry,
+        )
     if request.method == "POST" and form.is_valid():
         if form.cleaned_data["occurred_at"] == entry.occurred_at.replace(microsecond=0):
             form.cleaned_data["occurred_at"] = entry.occurred_at
-        try:
-            update_transaction(entry, **form.cleaned_data)
-        except ValidationError as error:
-            form.add_error(None, error)
+        if breakdown_formset is not None:
+            entry.kind = form.cleaned_data["kind"]
+            entry.amount = form.cleaned_data["amount"]
+            breakdown_formset = TransactionBreakdownInlineFormSetFactory(
+                request.POST,
+                instance=entry,
+            )
+            if not breakdown_formset.is_valid():
+                form.add_error(None, "Please correct the subtransactions below.")
+            else:
+                for breakdown_form in breakdown_formset.forms:
+                    cleaned_data = getattr(breakdown_form, "cleaned_data", {})
+                    if cleaned_data.get("DELETE") and breakdown_form.instance.pk:
+                        breakdown_form.instance.delete()
+                try:
+                    update_transaction(entry, **form.cleaned_data)
+                    for breakdown in breakdown_formset.save(commit=False):
+                        breakdown.transaction = entry
+                        breakdown.save()
+                except ValidationError as error:
+                    form.add_error(None, error)
+                else:
+                    messages.success(request, "Transaction updated.")
+                    return redirect("transaction_detail", entry_id=entry.id)
         else:
-            messages.success(request, "Transaction updated.")
-            return redirect("transaction_detail", entry_id=entry.id)
-    return render(request, "ledger/form.html", {"form": form, "title": "Edit transaction"})
+            try:
+                update_transaction(entry, **form.cleaned_data)
+            except ValidationError as error:
+                form.add_error(None, error)
+            else:
+                messages.success(request, "Transaction updated.")
+                return redirect("transaction_detail", entry_id=entry.id)
+    if breakdown_formset is not None:
+        context = {
+            "form": form,
+            "title": "Edit transaction",
+            "breakdown_formset": breakdown_formset,
+        }
+    else:
+        context = {"form": form, "title": "Edit transaction"}
+    return render(request, "ledger/form.html", context)
 
 
 @login_required
