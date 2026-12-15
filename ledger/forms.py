@@ -1,7 +1,8 @@
 from django import forms
 from django.contrib.auth.forms import UserCreationForm
 from django.contrib.auth.models import User
-from django.db.models import Q
+from decimal import Decimal
+from django.db.models import Q, Sum
 from django.utils import timezone
 
 from .services import safe_response_content_type
@@ -18,6 +19,7 @@ from .models import (
     ProjectAccount,
     AccountOwner,
     Transaction,
+    TransactionBreakdown,
     Transfer,
     UserPreference,
 )
@@ -201,6 +203,36 @@ class TransactionFilterForm(forms.Form):
 
 class AttachmentForm(forms.Form):
     attachment = forms.FileField()
+
+
+class TransactionBreakdownForm(forms.ModelForm):
+    class Meta:
+        model = TransactionBreakdown
+        fields = ("description", "amount")
+        widgets = {
+            "description": forms.TextInput(attrs={"placeholder": "What was purchased?"}),
+            "amount": forms.NumberInput(attrs={"step": "0.01", "min": "0.01"}),
+        }
+
+    def __init__(self, *args, transaction=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.transaction = transaction
+
+    def clean(self):
+        cleaned_data = super().clean()
+        amount = cleaned_data.get("amount")
+        if amount is not None and self.transaction is not None:
+            existing_total = (
+                self.transaction.breakdowns.exclude(pk=getattr(self.instance, "pk", None))
+                .aggregate(total=Sum("amount"))["total"]
+                or Decimal("0")
+            )
+            if existing_total + amount > self.transaction.amount:
+                self.add_error(
+                    "amount",
+                    "Subtransactions cannot exceed the transaction amount.",
+                )
+        return cleaned_data
 
 
 class ProjectForm(forms.ModelForm):

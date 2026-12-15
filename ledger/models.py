@@ -336,6 +336,12 @@ class Transaction(models.Model):
             self.transfer.destination_account_id,
         ):
             raise ValidationError("The transaction account must belong to the transfer.")
+        if self.pk:
+            breakdown_total = self.breakdowns.aggregate(total=Sum("amount"))["total"] or Decimal("0")
+            if breakdown_total and breakdown_total > self.amount:
+                raise ValidationError("The transaction amount cannot be less than its subtransaction total.")
+            if breakdown_total and (self.kind != self.WITHDRAWAL or self.transfer_id or self.closing_boundary):
+                raise ValidationError("Subtransactions are only allowed on regular expense transactions.")
 
     def save(self, *args, **kwargs):
         from .year_end import recalculate_closings
@@ -374,6 +380,61 @@ class Transaction(models.Model):
 
     def __str__(self):
         return f"{self.public_id}: {self.narration}"
+
+
+class TransactionBreakdown(models.Model):
+    transaction = models.ForeignKey(
+        Transaction, related_name="breakdowns", on_delete=models.CASCADE
+    )
+    description = models.CharField(max_length=500)
+    amount = models.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("created_at", "id")
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0),
+                name="transaction_breakdown_amount_positive",
+            )
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.description is not None:
+            self.description = self.description.strip()
+        if not self.description:
+            raise ValidationError("Subtransaction description is required.")
+        if self.amount is not None and self.amount <= 0:
+            raise ValidationError("Subtransaction amount must be greater than zero.")
+        if self.amount is None:
+            return
+        if not self.transaction_id:
+            return
+        if (
+            self.transaction.kind != Transaction.WITHDRAWAL
+            or self.transaction.transfer_id
+            or self.transaction.closing_boundary
+            or hasattr(self.transaction, "project_funding")
+        ):
+            raise ValidationError("Subtransactions are only allowed on regular expense transactions.")
+        breakdown_total = (
+            self.transaction.breakdowns.exclude(pk=self.pk).aggregate(total=Sum("amount"))["total"]
+            or Decimal("0")
+        )
+        if breakdown_total + self.amount > self.transaction.amount:
+            raise ValidationError("Subtransactions cannot exceed the transaction amount.")
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.description}: {self.amount}"
 
 
 class TransactionAttachment(models.Model):

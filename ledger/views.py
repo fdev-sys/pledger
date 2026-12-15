@@ -11,6 +11,7 @@ from django.contrib.auth.views import PasswordChangeView
 from django.urls import reverse_lazy
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
+from django.db.models import Sum
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils.http import content_disposition_header
@@ -37,6 +38,7 @@ from .forms import (
     ProjectForm,
     ProjectFundingForm,
     RegistrationForm,
+    TransactionBreakdownForm,
     TransactionFilterForm,
     TransactionForm,
     TransferForm,
@@ -57,6 +59,7 @@ from .models import (
     ProjectFunding,
     Transaction,
     TransactionAttachment,
+    TransactionBreakdown,
     Transfer,
     UserConnection,
 )
@@ -1071,9 +1074,13 @@ def transaction_edit(request, entry_id):
     if request.method == "POST" and form.is_valid():
         if form.cleaned_data["occurred_at"] == entry.occurred_at.replace(microsecond=0):
             form.cleaned_data["occurred_at"] = entry.occurred_at
-        update_transaction(entry, **form.cleaned_data)
-        messages.success(request, "Transaction updated.")
-        return redirect("transaction_detail", entry_id=entry.id)
+        try:
+            update_transaction(entry, **form.cleaned_data)
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            messages.success(request, "Transaction updated.")
+            return redirect("transaction_detail", entry_id=entry.id)
     return render(request, "ledger/form.html", {"form": form, "title": "Edit transaction"})
 
 
@@ -1089,7 +1096,30 @@ def transaction_detail(request, entry_id):
     project_funding = ProjectFunding.objects.filter(source_transaction=entry).select_related("project").first()
     attachments = TransactionAttachment.objects.filter(user=request.user, transaction_key=key)
     attachment_form = AttachmentForm(request.POST or None, request.FILES or None)
-    if request.method == "POST" and attachment_form.is_valid():
+    breakdowns = entry.breakdowns.all()
+    breakdown_total = breakdowns.aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    can_add_breakdowns = (
+        entry.kind == Transaction.WITHDRAWAL
+        and not entry.transfer_id
+        and not entry.closing_boundary
+        and not project_funding
+    )
+    breakdown_form = TransactionBreakdownForm(request.POST or None, transaction=entry)
+    if request.method == "POST" and request.POST.get("action") == "add_breakdown":
+        if not can_add_breakdowns:
+            messages.error(request, "Subtransactions are only allowed on regular expense transactions.")
+            return redirect("transaction_detail", entry_id=entry.id)
+        if breakdown_form.is_valid():
+            breakdown = breakdown_form.save(commit=False)
+            breakdown.transaction = entry
+            try:
+                breakdown.save()
+            except ValidationError as error:
+                breakdown_form.add_error(None, error)
+            else:
+                messages.success(request, "Subtransaction added.")
+                return redirect("transaction_detail", entry_id=entry.id)
+    elif request.method == "POST" and request.POST.get("action") != "add_breakdown" and attachment_form.is_valid():
         try:
             add_attachment(
                 user=request.user,
@@ -1109,9 +1139,64 @@ def transaction_detail(request, entry_id):
             "project_funding": project_funding,
             "attachments": attachments,
             "attachment_form": attachment_form,
+            "breakdowns": breakdowns,
+            "breakdown_total": breakdown_total,
+            "breakdown_remaining": entry.amount - breakdown_total,
+            "breakdown_form": breakdown_form,
+            "can_add_breakdowns": can_add_breakdowns,
             "preference": preference,
         },
     )
+
+
+@login_required
+def transaction_breakdown_edit(request, entry_id, breakdown_id):
+    entry = get_object_or_404(Transaction, id=entry_id, user=request.user)
+    breakdown = get_object_or_404(
+        TransactionBreakdown,
+        id=breakdown_id,
+        transaction=entry,
+    )
+    if (
+        entry.kind != Transaction.WITHDRAWAL
+        or entry.transfer_id
+        or entry.closing_boundary
+        or ProjectFunding.objects.filter(source_transaction=entry).exists()
+    ):
+        messages.error(request, "Subtransactions are only allowed on regular expense transactions.")
+        return redirect("transaction_detail", entry_id=entry.id)
+    form = TransactionBreakdownForm(
+        request.POST or None,
+        instance=breakdown,
+        transaction=entry,
+    )
+    if request.method == "POST" and form.is_valid():
+        try:
+            form.save()
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            messages.success(request, "Subtransaction updated.")
+            return redirect("transaction_detail", entry_id=entry.id)
+    return render(
+        request,
+        "ledger/form.html",
+        {"form": form, "title": f"Edit subtransaction for {entry.public_id}"},
+    )
+
+
+@login_required
+@require_POST
+def transaction_breakdown_delete(request, entry_id, breakdown_id):
+    entry = get_object_or_404(Transaction, id=entry_id, user=request.user)
+    breakdown = get_object_or_404(
+        TransactionBreakdown,
+        id=breakdown_id,
+        transaction=entry,
+    )
+    breakdown.delete()
+    messages.success(request, "Subtransaction deleted.")
+    return redirect("transaction_detail", entry_id=entry.id)
 
 
 @login_required

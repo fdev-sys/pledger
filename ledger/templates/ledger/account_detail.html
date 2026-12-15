@@ -6,6 +6,12 @@
   <div class="actions"><a class="button" href="{% url 'account_export' account.id %}">Export T-account CSV</a>{% if account.active %}<a class="button secondary" href="{% url 'account_edit' account.id %}">Edit account</a>{% endif %}<a href="{% url 'account_list' %}">Back to accounts</a></div>
 </div>
 <section class="box">
+  <p>
+    <strong>Type:</strong> {{ account.account_type }}
+    {% if account.owner %} · <strong>Owner:</strong> {{ account.owner }}{% endif %}
+    {% if account.group %} · <strong>Group:</strong> {{ account.group }}{% endif %}
+    · <strong>Visibility:</strong> {% if account.is_public %}Public to connections{% else %}Private{% endif %}
+  </p>
   <p>Opening balance: <strong>{{ account.opening_balance }}</strong> · Current balance: <strong>{{ account.current_balance }}</strong></p>
   <div class="account-ledger">
     <div>

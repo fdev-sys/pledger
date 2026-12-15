@@ -39,6 +39,7 @@ from .models import (
     ProjectFunding,
     Transaction,
     TransactionAttachment,
+    TransactionBreakdown,
     Transfer,
     UserConnection,
 )
@@ -657,6 +658,91 @@ class TransactionEditingTests(TestCase):
         self.cash = Account.objects.get(user=self.user, account_code="CASH")
         self.bank = Account.objects.create(user=self.user, account_code="BANK", name="Bank")
         self.client.force_login(self.user)
+
+    def test_expense_subtransactions_validate_total_and_support_crud(self):
+        entry = create_transaction(
+            user=self.user,
+            kind=Transaction.WITHDRAWAL,
+            account=self.cash,
+            amount=100,
+            fee=0,
+            label="expense",
+            narration="Shopping",
+        )
+        detail_url = reverse("transaction_detail", args=(entry.id,))
+        response = self.client.post(detail_url, {
+            "action": "add_breakdown",
+            "description": "Groceries",
+            "amount": "40",
+        })
+        self.assertRedirects(response, detail_url)
+        breakdown = entry.breakdowns.get()
+        self.assertEqual(breakdown.description, "Groceries")
+        self.assertEqual(breakdown.amount, Decimal("40"))
+
+        response = self.client.post(detail_url, {
+            "action": "add_breakdown",
+            "description": "Too much",
+            "amount": "61",
+        })
+        self.assertContains(response, "cannot exceed")
+        self.assertEqual(entry.breakdowns.count(), 1)
+
+        edit_url = reverse(
+            "transaction_breakdown_edit",
+            args=(entry.id, breakdown.id),
+        )
+        response = self.client.post(edit_url, {
+            "description": "Food and groceries",
+            "amount": "60",
+        })
+        self.assertRedirects(response, detail_url)
+        breakdown.refresh_from_db()
+        self.assertEqual(breakdown.description, "Food and groceries")
+
+        response = self.client.post(
+            reverse(
+                "transaction_breakdown_delete",
+                args=(entry.id, breakdown.id),
+            )
+        )
+        self.assertRedirects(response, detail_url)
+        self.assertFalse(TransactionBreakdown.objects.filter(id=breakdown.id).exists())
+
+    def test_subtransactions_cannot_make_transaction_amount_too_small(self):
+        entry = create_transaction(
+            user=self.user,
+            kind=Transaction.WITHDRAWAL,
+            account=self.cash,
+            amount=100,
+            narration="Shopping",
+        )
+        TransactionBreakdown.objects.create(
+            transaction=entry,
+            description="Groceries",
+            amount=Decimal("80"),
+        )
+        edit_url = reverse("transaction_edit", args=(entry.id,))
+        response = self.client.post(edit_url, {
+            "kind": Transaction.WITHDRAWAL,
+            "account": self.cash.id,
+            "amount": "50",
+            "fee": "0",
+            "label": "expense",
+            "narration": "Shopping",
+            "occurred_at": "",
+        })
+        entry.refresh_from_db()
+        self.assertEqual(entry.amount, Decimal("100"))
+        self.assertContains(response, "cannot be less")
+
+    def test_account_detail_shows_account_context(self):
+        self.cash.owner = AccountOwner.objects.create(user=self.user, name="Personal")
+        self.cash.save()
+        response = self.client.get(reverse("account_detail", args=(self.cash.id,)))
+        self.assertContains(response, "Personal")
+        self.assertContains(response, "Entity")
+        self.assertContains(response, "Private")
 
     def test_regular_transaction_edit_is_visible_and_updates_balance(self):
         entry = create_transaction(
