@@ -50,7 +50,7 @@
 </section>
 <section class="box">
   <h2>Attachments</h2>
-  <form method="post" enctype="multipart/form-data">{% csrf_token %}{{ attachment_form.as_p }}<button type="submit">Upload</button></form>
+  <form method="post" enctype="multipart/form-data">{% csrf_token %}<input type="hidden" name="action" value="upload_attachment">{{ attachment_form.as_p }}<button type="submit">Upload</button></form>
   <ul class="attachment-list">
   {% for attachment in attachments %}<li>
     <a href="{% url 'attachment_download' attachment.id %}">{{ attachment.original_name }}</a> ({{ attachment.file_size }} bytes)

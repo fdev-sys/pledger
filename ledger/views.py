@@ -1185,7 +1185,10 @@ def transaction_detail(request, entry_id):
     key = entry.transfer.public_id if entry.transfer_id else entry.public_id
     project_funding = ProjectFunding.objects.filter(source_transaction=entry).select_related("project").first()
     attachments = TransactionAttachment.objects.filter(user=request.user, transaction_key=key)
-    attachment_form = AttachmentForm(request.POST or None, request.FILES or None)
+    attachment_form = AttachmentForm(
+        request.POST if request.POST.get("action") == "upload_attachment" else None,
+        request.FILES if request.POST.get("action") == "upload_attachment" else None,
+    )
     breakdowns = entry.breakdowns.all()
     breakdown_total = breakdowns.aggregate(total=Sum("amount"))["total"] or Decimal("0")
     breakdown_remaining = entry.amount - breakdown_total
@@ -1214,7 +1217,11 @@ def transaction_detail(request, entry_id):
             else:
                 messages.success(request, "Subtransaction added.")
                 return redirect("transaction_detail", entry_id=entry.id)
-    elif request.method == "POST" and attachment_form.is_valid():
+    elif (
+        request.method == "POST"
+        and request.POST.get("action") == "upload_attachment"
+        and attachment_form.is_valid()
+    ):
         try:
             add_attachment(
                 user=request.user,
