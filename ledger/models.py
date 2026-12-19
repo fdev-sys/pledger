@@ -340,8 +340,8 @@ class Transaction(models.Model):
             breakdown_total = self.breakdowns.aggregate(total=Sum("amount"))["total"] or Decimal("0")
             if breakdown_total and breakdown_total > self.amount:
                 raise ValidationError("The transaction amount cannot be less than its subtransaction total.")
-            if breakdown_total and (self.kind != self.WITHDRAWAL or self.transfer_id or self.closing_boundary):
-                raise ValidationError("Subtransactions are only allowed on regular expense transactions.")
+            if breakdown_total and (self.transfer_id or self.closing_boundary):
+                raise ValidationError("Subtransactions are not allowed on transfers or year-end closings.")
 
     def save(self, *args, **kwargs):
         from .year_end import recalculate_closings
@@ -415,13 +415,8 @@ class TransactionBreakdown(models.Model):
             return
         if not self.transaction_id:
             return
-        if (
-            self.transaction.kind != Transaction.WITHDRAWAL
-            or self.transaction.transfer_id
-            or self.transaction.closing_boundary
-            or hasattr(self.transaction, "project_funding")
-        ):
-            raise ValidationError("Subtransactions are only allowed on regular expense transactions.")
+        if self.transaction.transfer_id or self.transaction.closing_boundary:
+            raise ValidationError("Subtransactions are not allowed on transfers or year-end closings.")
 
     def save(self, *args, **kwargs):
         self.full_clean()
@@ -531,10 +526,14 @@ class ProjectAccount(models.Model):
 
 class ProjectFunding(models.Model):
     project = models.ForeignKey(Project, related_name="fundings", on_delete=models.PROTECT)
-    source_account = models.ForeignKey(Account, on_delete=models.PROTECT)
+    source_account = models.ForeignKey(
+        Account, null=True, blank=True, on_delete=models.PROTECT
+    )
     source_transaction = models.OneToOneField(
         Transaction,
         related_name="project_funding",
+        null=True,
+        blank=True,
         on_delete=models.PROTECT,
     )
     amount = models.DecimalField(max_digits=18, decimal_places=2)
@@ -550,15 +549,12 @@ class ProjectFunding(models.Model):
         if self.amount <= 0 or self.fee < 0:
             from django.core.exceptions import ValidationError
             raise ValidationError("Funding amount must be positive and fee cannot be negative.")
-        if self.source_account.user_id != self.project.user_id:
+        if self.source_account_id and self.source_account.user_id != self.project.user_id:
             from django.core.exceptions import ValidationError
-            raise ValidationError("The funding source must belong to the project owner.")
-        if self.source_account.account_type == Account.PROXY:
+            raise ValidationError("The legacy funding source must belong to the project owner.")
+        if self.source_transaction_id and self.source_transaction.user_id != self.project.user_id:
             from django.core.exceptions import ValidationError
-            raise ValidationError("Proxy accounts cannot fund projects.")
-        if self.source_transaction.user_id != self.project.user_id:
-            from django.core.exceptions import ValidationError
-            raise ValidationError("The funding transaction must belong to the project owner.")
+            raise ValidationError("The legacy funding transaction must belong to the project owner.")
 
 
 class ProjectEntry(models.Model):

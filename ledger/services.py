@@ -390,42 +390,19 @@ def cancel_foreign_transfer(*, transfer, user):
 
 
 @transaction.atomic
-def fund_project(*, project, source_account, amount, narration, fee=0):
+def fund_project(*, project, amount, narration, fee=0):
     project = Project.objects.select_for_update().get(pk=project.pk)
-    source_account = Account.objects.select_for_update().get(pk=source_account.pk)
     amount = Decimal(str(amount))
     fee = Decimal(str(fee or 0))
     if not project.active:
         raise ValidationError("Archived projects cannot receive funding.")
-    if source_account.user_id != project.user_id:
-        raise ValidationError("Use one of your own normal accounts to fund this project.")
-    if not source_account.active:
-        raise ValidationError("Archived accounts cannot fund projects.")
-    if source_account.account_type == Account.PROXY:
-        raise ValidationError("Proxy accounts cannot fund projects.")
-    if amount <= 0 or fee < 0:
-        raise ValidationError("Funding amount must be positive and fee cannot be negative.")
+    if amount <= 0 or fee != 0:
+        raise ValidationError("Funding amount must be positive and project funding has no fee.")
     occurred_at = timezone.now()
-    entry = Transaction(
-        user=project.user,
-        public_id=public_transaction_id(occurred_at),
-        kind=Transaction.WITHDRAWAL,
-        occurred_at=occurred_at,
-        amount=amount,
-        fee=fee,
-        narration=str(narration).strip(),
-        label="expense",
-        account=source_account,
-    )
-    entry.full_clean()
-    entry.save()
     funding = ProjectFunding(
         project=project,
-        source_account=source_account,
-        source_transaction=entry,
         amount=amount,
-        fee=fee,
-        narration=entry.narration,
+        narration=str(narration).strip(),
         occurred_at=occurred_at,
     )
     funding.full_clean()

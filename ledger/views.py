@@ -153,9 +153,19 @@ def project_list(request):
 def project_create(request):
     form = ProjectForm(request.POST or None, user=request.user)
     if request.method == "POST" and form.is_valid():
-        form.save()
-        messages.success(request, "Project created.")
-        return redirect("project_list")
+        try:
+            with transaction.atomic():
+                project = form.save()
+                fund_project(
+                    project=project,
+                    amount=form.cleaned_data["opening_funding"],
+                    narration=form.cleaned_data["opening_narration"] or "Opening project funding",
+                )
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            messages.success(request, "Project created with opening funding.")
+            return redirect("project_detail", project_id=project.id)
     return render(request, "ledger/form.html", {"form": form, "title": "Create project"})
 
 
@@ -166,9 +176,7 @@ def project_detail(request, project_id):
     entries = ProjectEntry.objects.filter(project=project).select_related(
         "source_account", "destination_account"
     )[:30]
-    fundings = ProjectFunding.objects.filter(project=project).select_related(
-        "source_account", "source_transaction"
-    )[:20]
+    fundings = ProjectFunding.objects.filter(project=project)[:20]
     return render(
         request,
         "ledger/project_detail.html",
@@ -206,7 +214,7 @@ def project_account_create(request, project_id):
 @login_required
 def project_fund(request, project_id):
     project = get_object_or_404(Project, id=project_id, user=request.user, active=True)
-    form = ProjectFundingForm(request.POST or None, user=request.user)
+    form = ProjectFundingForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
         try:
             fund_project(project=project, **form.cleaned_data)
@@ -272,8 +280,8 @@ def project_export(request, project_id):
     writer = csv.writer(response)
     writer.writerow(("Date", "Kind", "From", "To", "Amount", "Fee", "Narration"))
     rows = []
-    for funding in ProjectFunding.objects.filter(project=project).select_related("source_account"):
-        rows.append((funding.occurred_at, "Funding", funding.source_account.account_code, "Project pool", funding.amount, funding.fee, funding.narration))
+    for funding in ProjectFunding.objects.filter(project=project):
+        rows.append((funding.occurred_at, "Funding", "Independent", "Project pool", funding.amount, 0, funding.narration))
     for entry in ProjectEntry.objects.filter(project=project).select_related("source_account", "destination_account"):
         rows.append((entry.occurred_at, "Internal", entry.source_account.name if entry.source_account else "Project pool", entry.destination_account.name if entry.destination_account else "Project pool", entry.amount, 0, entry.narration))
     for row in sorted(rows, key=lambda item: item[0], reverse=True):
@@ -1073,11 +1081,16 @@ def transaction_edit(request, entry_id):
         request.POST or None, user=request.user, current_account=entry.account, initial=initial
     )
     eligible_for_breakdowns = (
-        entry.kind == Transaction.WITHDRAWAL
-        and not entry.transfer_id
+        not entry.transfer_id
         and not entry.closing_boundary
         and not ProjectFunding.objects.filter(source_transaction=entry).exists()
     )
+    if (
+        request.method == "POST"
+        and "breakdowns-TOTAL_FORMS" not in request.POST
+        and not entry.breakdowns.exists()
+    ):
+        eligible_for_breakdowns = False
     breakdown_formset = None
     if eligible_for_breakdowns:
         breakdown_formset = TransactionBreakdownInlineFormSetFactory(
@@ -1145,15 +1158,14 @@ def transaction_detail(request, entry_id):
     breakdowns = entry.breakdowns.all()
     breakdown_total = breakdowns.aggregate(total=Sum("amount"))["total"] or Decimal("0")
     can_add_breakdowns = (
-        entry.kind == Transaction.WITHDRAWAL
-        and not entry.transfer_id
+        not entry.transfer_id
         and not entry.closing_boundary
         and not project_funding
     )
     breakdown_form = TransactionBreakdownForm(request.POST or None, transaction=entry)
     if request.method == "POST" and request.POST.get("action") == "add_breakdown":
         if not can_add_breakdowns:
-            messages.error(request, "Subtransactions are only allowed on regular expense transactions.")
+            messages.error(request, "Subtransactions are not allowed on transfers or year-end closings.")
             return redirect("transaction_detail", entry_id=entry.id)
         if breakdown_form.is_valid():
             breakdown = breakdown_form.save(commit=False)
@@ -1204,12 +1216,11 @@ def transaction_breakdown_edit(request, entry_id, breakdown_id):
         transaction=entry,
     )
     if (
-        entry.kind != Transaction.WITHDRAWAL
-        or entry.transfer_id
+        entry.transfer_id
         or entry.closing_boundary
         or ProjectFunding.objects.filter(source_transaction=entry).exists()
     ):
-        messages.error(request, "Subtransactions are only allowed on regular expense transactions.")
+        messages.error(request, "Subtransactions are not allowed on transfers or year-end closings.")
         return redirect("transaction_detail", entry_id=entry.id)
     form = TransactionBreakdownForm(
         request.POST or None,

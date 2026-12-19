@@ -491,7 +491,7 @@ class TransactionDateTimeTests(TestCase):
         project = Project.objects.create(user=self.user, code="P", name="Project")
         instant = datetime(2020, 5, 4, 19, 30, tzinfo=datetime_timezone.utc)
         with patch("django.utils.timezone.now", return_value=instant):
-            fund_project(project=project, source_account=self.cash, amount=10, narration="Funding")
+            fund_project(project=project, amount=10, narration="Funding")
             snapshot = capture_financial_snapshot(user=self.user, name="Snapshot", ledger_accounts=[self.cash])
         project_csv = self.client.get(reverse("project_export", args=(project.id,)))
         self.assertContains(project_csv, "2020-05-05 00:30:00+05:00")
@@ -756,6 +756,54 @@ class TransactionEditingTests(TestCase):
         )
         self.assertRedirects(response, detail_url)
         self.assertFalse(TransactionBreakdown.objects.filter(id=breakdown.id).exists())
+
+    def test_deposit_transactions_support_subtransactions(self):
+        entry = create_transaction(
+            user=self.user,
+            kind=Transaction.DEPOSIT,
+            account=self.cash,
+            amount=Decimal("200.00"),
+            narration="Client payment",
+        )
+        detail_url = reverse("transaction_detail", args=(entry.id,))
+        response = self.client.get(detail_url)
+        self.assertContains(response, "Add subtransaction")
+
+        response = self.client.post(
+            detail_url,
+            {
+                "action": "add_breakdown",
+                "description": "Invoice A",
+                "amount": "120.00",
+            },
+        )
+        self.assertRedirects(response, detail_url)
+        self.assertEqual(entry.breakdowns.get().description, "Invoice A")
+        self.assertEqual(entry.breakdowns.get().amount, Decimal("120.00"))
+
+        edit_response = self.client.post(
+            reverse("transaction_edit", args=(entry.id,)),
+            {
+                "kind": Transaction.DEPOSIT,
+                "account": self.cash.id,
+                "amount": "200.00",
+                "fee": "0",
+                "label": "general",
+                "narration": "Client payment",
+                "occurred_at": "",
+                "breakdowns-TOTAL_FORMS": "1",
+                "breakdowns-INITIAL_FORMS": "1",
+                "breakdowns-MIN_NUM_FORMS": "0",
+                "breakdowns-MAX_NUM_FORMS": "1000",
+                "breakdowns-0-id": str(entry.breakdowns.get().id),
+                "breakdowns-0-transaction": str(entry.id),
+                "breakdowns-0-description": "Invoice A and B",
+                "breakdowns-0-amount": "200.00",
+                "breakdowns-0-DELETE": "",
+            },
+        )
+        self.assertRedirects(edit_response, detail_url)
+        self.assertEqual(entry.breakdowns.get().description, "Invoice A and B")
 
     def test_subtransactions_cannot_make_transaction_amount_too_small(self):
         entry = create_transaction(
@@ -1162,28 +1210,25 @@ class ProjectLedgerTests(TestCase):
             project=self.other_project, name="Office vendor", category=ProjectAccount.VENDOR
         )
 
-    def test_funding_creates_one_normal_withdrawal_and_project_credit(self):
+    def test_funding_adds_only_to_project_pool(self):
         funding = fund_project(
             project=self.project,
-            source_account=self.cash,
             amount=Decimal("1000.00"),
-            fee=Decimal("5.00"),
             narration="Fund solar project",
         )
         self.cash.refresh_from_db()
         self.project.refresh_from_db()
 
-        self.assertEqual(self.cash.current_balance, Decimal("-1005.00"))
+        self.assertEqual(self.cash.current_balance, Decimal("0.00"))
         self.assertEqual(self.project.funded_amount, Decimal("1000.00"))
         self.assertEqual(self.project.available_balance, Decimal("1000.00"))
-        self.assertEqual(
-            Transaction.objects.filter(project_funding=funding, user=self.user).count(), 1
-        )
+        self.assertIsNone(funding.source_account_id)
+        self.assertIsNone(funding.source_transaction_id)
+        self.assertFalse(Transaction.objects.filter(user=self.user).exists())
 
     def test_pool_allocates_and_reallocates_inside_project(self):
         fund_project(
             project=self.project,
-            source_account=self.cash,
             amount=Decimal("600.00"),
             narration="Initial funding",
         )
@@ -1210,12 +1255,11 @@ class ProjectLedgerTests(TestCase):
         self.assertEqual(self.project.available_balance, Decimal("350.00"))
         self.assertEqual(self.vendor.balance, Decimal("200.00"))
         self.assertEqual(installer.balance, Decimal("50.00"))
-        self.assertEqual(self.cash.current_balance, Decimal("-600.00"))
+        self.assertEqual(self.cash.current_balance, Decimal("0.00"))
 
     def test_insufficient_and_cross_project_entries_are_rejected_atomically(self):
         fund_project(
             project=self.project,
-            source_account=self.cash,
             amount=Decimal("100.00"),
             narration="Funding",
         )
@@ -1238,53 +1282,20 @@ class ProjectLedgerTests(TestCase):
         self.assertEqual(ProjectEntry.objects.filter(project=self.project).count(), 0)
         self.assertEqual(self.project.available_balance, Decimal("100.00"))
 
-    def test_proxy_account_cannot_fund_project(self):
-        proxy = Account.objects.create(
-            user=self.user,
-            account_code="HOLD",
-            name="Proxy holding",
-            account_type=Account.PROXY,
-        )
-        with self.assertRaises(ValidationError):
-            fund_project(
-                project=self.project,
-                source_account=proxy,
-                amount=Decimal("10.00"),
-                narration="Invalid proxy funding",
-            )
-        self.assertFalse(ProjectFunding.objects.filter(project=self.project).exists())
-
-    def test_project_funding_withdrawal_cannot_be_edited_or_deleted(self):
+    def test_project_funding_is_not_exposed_as_main_ledger_transaction(self):
         funding = fund_project(
             project=self.project,
-            source_account=self.cash,
             amount=Decimal("75.00"),
-            narration="Locked project funding",
+            narration="Independent project funding",
         )
         self.client.force_login(self.user)
-        edit_url = reverse("transaction_edit", args=(funding.source_transaction.id,))
-        self.assertNotContains(self.client.get(reverse("transaction_list")), edit_url)
-        self.assertNotContains(
-            self.client.get(reverse("transaction_detail", args=(funding.source_transaction.id,))),
-            edit_url,
-        )
 
-        edit_response = self.client.get(
-            reverse("transaction_edit", args=(funding.source_transaction.id,))
+        transaction_list = self.client.get(reverse("transaction_list"))
+        self.assertNotContains(transaction_list, "Independent project funding")
+        self.assertFalse(
+            Transaction.objects.filter(user=self.user, narration="Independent project funding").exists()
         )
-        delete_response = self.client.post(
-            reverse("transaction_delete", args=(funding.source_transaction.id,))
-        )
-
-        self.assertRedirects(
-            edit_response,
-            reverse("transaction_detail", args=(funding.source_transaction.id,)),
-        )
-        self.assertRedirects(
-            delete_response,
-            reverse("transaction_detail", args=(funding.source_transaction.id,)),
-        )
-        self.assertTrue(Transaction.objects.filter(id=funding.source_transaction.id).exists())
+        self.assertIsNone(funding.source_transaction_id)
 
     def test_archived_projects_are_visible_in_archived_and_all_views(self):
         self.project.active = False
@@ -1303,10 +1314,18 @@ class ProjectLedgerTests(TestCase):
         self.client.force_login(self.user)
         create_response = self.client.post(
             reverse("project_create"),
-            {"code": "ROOF", "name": "Roof", "description": "Repair roof"},
+            {
+                "code": "ROOF",
+                "name": "Roof",
+                "description": "Repair roof",
+                "opening_funding": "25000.00",
+                "opening_narration": "Initial roof budget",
+            },
         )
-        self.assertRedirects(create_response, reverse("project_list"))
         roof = Project.objects.get(user=self.user, code="ROOF")
+        self.assertRedirects(create_response, reverse("project_detail", args=(roof.id,)))
+        self.assertEqual(roof.available_balance, Decimal("25000.00"))
+        self.assertEqual(self.cash.current_balance, Decimal("0.00"))
         self.assertEqual(self.client.get(reverse("project_detail", args=(roof.id,))).status_code, 200)
 
         account_response = self.client.post(
@@ -1845,7 +1864,6 @@ class FinancialSnapshotTests(TestCase):
         )
         fund_project(
             project=self.project,
-            source_account=self.asset,
             amount=Decimal("100.00"),
             narration="Project allocation",
         )
@@ -1858,10 +1876,10 @@ class FinancialSnapshotTests(TestCase):
             investment_accounts=[self.investment_account],
             projects=[self.project],
         )
-        self.assertEqual(first.ledger_net_value, Decimal("700.00"))
+        self.assertEqual(first.ledger_net_value, Decimal("800.00"))
         self.assertEqual(first.investment_value, Decimal("5000.00"))
         self.assertEqual(first.project_value, Decimal("100.00"))
-        self.assertEqual(first.net_position, Decimal("5800.00"))
+        self.assertEqual(first.net_position, Decimal("5900.00"))
         self.assertEqual(first.entries.count(), 5)
         proxy_entry = first.entries.get(category=FinancialSnapshotEntry.LEDGER, source_id=self.proxy.id)
         self.assertEqual(proxy_entry.current_value, Decimal("900.00"))
@@ -1896,8 +1914,8 @@ class FinancialSnapshotTests(TestCase):
             category=FinancialSnapshotEntry.INVESTMENT,
             source_id=self.investment_account.id,
         )
-        self.assertEqual(first.entries.get(source_id=self.asset.id, category=FinancialSnapshotEntry.LEDGER).current_value, Decimal("900.00"))
-        self.assertEqual(second_entry.previous_value, Decimal("900.00"))
+        self.assertEqual(first.entries.get(source_id=self.asset.id, category=FinancialSnapshotEntry.LEDGER).current_value, Decimal("1000.00"))
+        self.assertEqual(second_entry.previous_value, Decimal("1000.00"))
         self.assertEqual(second_entry.difference, Decimal("300.00"))
         self.assertEqual(investment_entry.previous_value, Decimal("5000.00"))
         self.assertEqual(investment_entry.difference, Decimal("250.00"))
@@ -1930,7 +1948,7 @@ class FinancialSnapshotTests(TestCase):
         response = self.client.get(reverse("snapshot_export", args=(snapshot.id,)))
         content = response.content.decode("utf-8-sig")
         self.assertContains(response, snapshot.name)
-        self.assertIn("900.00", content)
+        self.assertIn("1000.00", content)
         self.assertNotIn("999999.00", content)
         self.assertIn("Previous value", content)
         self.assertIn("Ledger net value", content)

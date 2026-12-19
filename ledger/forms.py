@@ -269,6 +269,20 @@ TransactionBreakdownInlineFormSetFactory = inlineformset_factory(
 
 
 class ProjectForm(forms.ModelForm):
+    opening_funding = forms.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        min_value=0.01,
+        label="Opening project funding",
+        help_text="This value is added directly to the project pool and does not affect main accounts.",
+    )
+    opening_narration = forms.CharField(
+        max_length=500,
+        required=False,
+        initial="Opening project funding",
+        label="Opening funding note",
+    )
+
     class Meta:
         model = Project
         fields = ("code", "name", "description")
@@ -287,16 +301,8 @@ class ProjectAccountForm(forms.ModelForm):
 
 
 class ProjectFundingForm(forms.Form):
-    source_account = forms.ModelChoiceField(queryset=Account.objects.none())
     amount = forms.DecimalField(max_digits=18, decimal_places=2, min_value=0.01)
-    fee = forms.DecimalField(max_digits=18, decimal_places=2, min_value=0, initial=0)
     narration = forms.CharField(max_length=500, widget=forms.Textarea(attrs={"rows": 3}))
-
-    def __init__(self, *args, user=None, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.fields["source_account"].queryset = Account.objects.filter(
-            user=user, active=True
-        ).exclude(account_type=Account.PROXY)
 
 
 class ProjectEntryForm(forms.Form):
