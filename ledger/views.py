@@ -73,6 +73,7 @@ from .services import (
     create_transaction,
     create_transfer,
     decide_connection,
+    delete_project_entry,
     create_project_entry,
     ensure_user_setup,
     filtered_transactions,
@@ -84,6 +85,7 @@ from .services import (
     update_investment_balance_adjustment,
     update_investment_payout,
     respond_to_foreign_transfer,
+    reverse_project_entry,
     safe_response_content_type,
     send_connection_request,
     unblock_user,
@@ -174,8 +176,8 @@ def project_detail(request, project_id):
     project = get_object_or_404(Project, id=project_id, user=request.user)
     accounts = ProjectAccount.objects.filter(project=project)
     entries = ProjectEntry.objects.filter(project=project).select_related(
-        "source_account", "destination_account"
-    )[:30]
+        "source_account", "destination_account", "reverses"
+    ).prefetch_related("reversal_entries")
     fundings = ProjectFunding.objects.filter(project=project)[:20]
     return render(
         request,
@@ -243,6 +245,34 @@ def project_entry_create(request, project_id):
         "ledger/form.html",
         {"form": form, "title": "Internal project transfer"},
     )
+
+
+@login_required
+@require_POST
+def project_entry_reverse(request, project_id, entry_id):
+    project = get_object_or_404(Project, id=project_id, user=request.user)
+    entry = get_object_or_404(ProjectEntry, id=entry_id, project=project)
+    try:
+        reverse_project_entry(project=project, entry=entry)
+    except ValidationError as error:
+        messages.error(request, "; ".join(error.messages))
+    else:
+        messages.success(request, "Project entry reversed.")
+    return redirect("project_detail", project_id=project.id)
+
+
+@login_required
+@require_POST
+def project_entry_delete(request, project_id, entry_id):
+    project = get_object_or_404(Project, id=project_id, user=request.user)
+    entry = get_object_or_404(ProjectEntry, id=entry_id, project=project)
+    try:
+        delete_project_entry(project=project, entry=entry)
+    except ValidationError as error:
+        messages.error(request, "; ".join(error.messages))
+    else:
+        messages.success(request, "Project entry deleted.")
+    return redirect("project_detail", project_id=project.id)
 
 
 @login_required

@@ -450,6 +450,55 @@ def create_project_entry(*, project, source_account, destination_account, amount
 
 
 @transaction.atomic
+def reverse_project_entry(*, project, entry):
+    project = Project.objects.select_for_update().get(pk=project.pk)
+    entry = ProjectEntry.objects.select_for_update().select_related(
+        "source_account", "destination_account"
+    ).get(pk=entry.pk)
+    if entry.project_id != project.id:
+        raise ValidationError("The project entry belongs to a different project.")
+    if not project.active:
+        raise ValidationError("Archived projects cannot reverse internal entries.")
+    if ProjectEntry.objects.filter(reverses=entry).exists():
+        raise ValidationError("This project entry has already been reversed.")
+    reversal = create_project_entry(
+        project=project,
+        source_account=entry.destination_account,
+        destination_account=entry.source_account,
+        amount=entry.amount,
+        narration=f"Reversal of entry #{entry.id}: {entry.narration}"[:500],
+    )
+    reversal.reverses = entry
+    reversal.save(update_fields=("reverses",))
+    return reversal
+
+
+@transaction.atomic
+def delete_project_entry(*, project, entry):
+    project = Project.objects.select_for_update().get(pk=project.pk)
+    entry = ProjectEntry.objects.select_for_update().get(pk=entry.pk)
+    if entry.project_id != project.id:
+        raise ValidationError("The project entry belongs to a different project.")
+    if not project.active:
+        raise ValidationError("Archived projects cannot delete internal entries.")
+    entry.delete()
+    if project.available_balance < 0:
+        raise ValidationError("This entry cannot be deleted because it would overdraw the project pool.")
+    negative_account = next(
+        (
+            account
+            for account in ProjectAccount.objects.filter(project=project)
+            if account.balance < 0
+        ),
+        None,
+    )
+    if negative_account:
+        raise ValidationError(
+            f"This entry cannot be deleted because {negative_account.name} would become negative."
+        )
+
+
+@transaction.atomic
 def record_investment_balance_adjustment(*, account, amount, narration):
     account = InvestmentBalanceAccount.objects.select_for_update().get(pk=account.pk)
     if not account.active or not account.investment.active:

@@ -29,8 +29,13 @@
 </section>
 <section class="box">
   <h2>Internal activity</h2>
-  <div class="table-wrap"><table><thead><tr><th>Date</th><th>From</th><th>To</th><th>Amount</th><th>Narration</th></tr></thead><tbody>
-  {% for entry in entries %}<tr><td>{{ entry.occurred_at|date:"Y-m-d H:i" }}</td><td>{% if entry.source_account %}{{ entry.source_account }}{% else %}Project pool{% endif %}</td><td>{% if entry.destination_account %}{{ entry.destination_account }}{% else %}Project pool{% endif %}</td><td>{{ entry.amount }}</td><td>{{ entry.narration }}</td></tr>{% empty %}<tr><td colspan="5">No internal project activity.</td></tr>{% endfor %}
+  <div class="table-wrap"><table><thead><tr><th>Date</th><th>From</th><th>To</th><th>Amount</th><th>Narration</th><th>Actions</th></tr></thead><tbody>
+  {% for entry in entries %}
+    <tr>
+      <td>{{ entry.occurred_at|date:"Y-m-d H:i" }}</td><td>{% if entry.source_account %}{{ entry.source_account }}{% else %}Project pool{% endif %}</td><td>{% if entry.destination_account %}{{ entry.destination_account }}{% else %}Project pool{% endif %}</td><td>{{ entry.amount }}</td><td>{{ entry.narration }}{% if entry.reverses %}<span class="badge badge-muted">Reversal</span>{% endif %}</td>
+      <td>{% if project.active %}<div class="actions">{% if not entry.reversal_entries.exists %}<form class="inline-form" method="post" action="{% url 'project_entry_reverse' project.id entry.id %}">{% csrf_token %}<button class="link-button" type="submit">Reverse</button></form>{% else %}<span class="muted">Reversed</span>{% endif %}<form class="inline-form" method="post" action="{% url 'project_entry_delete' project.id entry.id %}">{% csrf_token %}<button class="link-button danger-link" type="submit">Delete</button></form></div>{% else %}-{% endif %}</td>
+    </tr>
+  {% empty %}<tr><td colspan="6">No internal project activity.</td></tr>{% endfor %}
   </tbody></table></div>
 </section>
 {% if project.active %}<form method="post" action="{% url 'project_archive' project.id %}">{% csrf_token %}<button class="danger" type="submit">Archive project</button></form>{% endif %}

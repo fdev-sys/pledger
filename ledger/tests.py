@@ -48,6 +48,7 @@ from .services import (
     block_user,
     create_foreign_transfer,
     create_project_entry,
+    delete_project_entry,
     create_transaction,
     create_transfer,
     decide_connection,
@@ -58,6 +59,7 @@ from .services import (
     ledger_summary,
     record_investment_balance_adjustment,
     record_investment_payout,
+    reverse_project_entry,
     public_accounts_for_connections,
     respond_to_foreign_transfer,
     safe_attachment_name,
@@ -1321,6 +1323,94 @@ class ProjectLedgerTests(TestCase):
             Transaction.objects.filter(user=self.user, narration="Independent project funding").exists()
         )
         self.assertIsNone(funding.source_transaction_id)
+
+    def test_project_entry_can_be_reversed_and_not_reversed_twice(self):
+        fund_project(project=self.project, amount=Decimal("100.00"), narration="Funding")
+        entry = create_project_entry(
+            project=self.project,
+            source_account=None,
+            destination_account=self.vendor,
+            amount=Decimal("40.00"),
+            narration="Vendor allocation",
+        )
+
+        reversal = reverse_project_entry(project=self.project, entry=entry)
+        self.assertEqual(reversal.reverses_id, entry.id)
+        self.assertEqual(reversal.source_account, self.vendor)
+        self.assertIsNone(reversal.destination_account)
+        self.assertEqual(self.vendor.balance, Decimal("0.00"))
+        self.assertEqual(self.project.available_balance, Decimal("100.00"))
+        with self.assertRaises(ValidationError):
+            reverse_project_entry(project=self.project, entry=entry)
+
+    def test_project_entry_delete_rolls_back_if_balance_would_be_negative(self):
+        fund_project(project=self.project, amount=Decimal("100.00"), narration="Funding")
+        entry = create_project_entry(
+            project=self.project,
+            source_account=None,
+            destination_account=self.vendor,
+            amount=Decimal("60.00"),
+            narration="Vendor allocation",
+        )
+        receiver = ProjectAccount.objects.create(
+            project=self.project,
+            name="Receiver",
+            category=ProjectAccount.OTHER,
+        )
+        create_project_entry(
+            project=self.project,
+            source_account=self.vendor,
+            destination_account=receiver,
+            amount=Decimal("50.00"),
+            narration="Move funds",
+        )
+
+        with self.assertRaises(ValidationError):
+            delete_project_entry(project=self.project, entry=entry)
+        self.assertTrue(ProjectEntry.objects.filter(pk=entry.pk).exists())
+        self.assertEqual(self.vendor.balance, Decimal("10.00"))
+
+        entry_to_pool = create_project_entry(
+            project=self.project,
+            source_account=self.vendor,
+            destination_account=None,
+            amount=Decimal("10.00"),
+            narration="Return vendor balance",
+        )
+        delete_project_entry(project=self.project, entry=entry_to_pool)
+        self.assertFalse(ProjectEntry.objects.filter(pk=entry_to_pool.pk).exists())
+        self.assertEqual(self.vendor.balance, Decimal("10.00"))
+
+    def test_project_detail_shows_all_internal_entries_and_controls(self):
+        fund_project(project=self.project, amount=Decimal("100.00"), narration="Funding")
+        first_entry = create_project_entry(
+            project=self.project,
+            source_account=None,
+            destination_account=self.vendor,
+            amount=Decimal("1.00"),
+            narration="First allocation",
+        )
+        for index in range(31):
+            create_project_entry(
+                project=self.project,
+                source_account=self.vendor,
+                destination_account=None,
+                amount=Decimal("0.01"),
+                narration=f"Return {index}",
+            )
+        self.client.force_login(self.user)
+
+        response = self.client.get(reverse("project_detail", args=(self.project.id,)))
+        self.assertContains(response, "First allocation")
+        self.assertContains(response, "Return 30")
+        self.assertContains(
+            response,
+            reverse("project_entry_reverse", args=(self.project.id, first_entry.id)),
+        )
+        self.assertContains(
+            response,
+            reverse("project_entry_delete", args=(self.project.id, first_entry.id)),
+        )
 
     def test_archived_projects_are_visible_in_archived_and_all_views(self):
         self.project.active = False

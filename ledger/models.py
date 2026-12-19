@@ -576,6 +576,13 @@ class ProjectEntry(models.Model):
     amount = models.DecimalField(max_digits=18, decimal_places=2)
     narration = models.CharField(max_length=500)
     occurred_at = models.DateTimeField()
+    reverses = models.ForeignKey(
+        "self",
+        related_name="reversal_entries",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
 
     class Meta:
         ordering = ("-occurred_at", "-id")
