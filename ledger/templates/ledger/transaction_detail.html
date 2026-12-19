@@ -24,18 +24,12 @@
   <p class="muted">Amount: {{ entry.amount }} · Recorded: {{ breakdown_total }} · Remaining: {{ breakdown_remaining }}</p>
   {% if breakdowns %}
   <div class="table-wrap"><table>
-    <thead><tr><th>Description</th><th>Amount</th><th>Actions</th></tr></thead>
+    <thead><tr><th>Description</th><th>Amount</th></tr></thead>
     <tbody>
     {% for breakdown in breakdowns %}
       <tr>
         <td>{{ breakdown.description }}</td>
         <td>{{ breakdown.amount }}</td>
-        <td>
-          {% if can_add_breakdowns %}
-          <a href="{% url 'transaction_breakdown_edit' entry.id breakdown.id %}">Edit</a>
-          <form class="inline-form" method="post" action="{% url 'transaction_breakdown_delete' entry.id breakdown.id %}">{% csrf_token %}<button class="link-button" type="submit">Delete</button></form>
-          {% else %}&mdash;{% endif %}
-        </td>
       </tr>
     {% endfor %}
     </tbody>
@@ -43,14 +37,7 @@
   {% else %}
   <p>No subtransactions recorded.</p>
   {% endif %}
-  {% if can_add_breakdowns and breakdown_remaining > 0 %}
-  <form method="post">
-    {% csrf_token %}
-    <input type="hidden" name="action" value="add_breakdown">
-    {{ breakdown_form.as_p }}
-    <button type="submit">Add subtransaction</button>
-  </form>
-  {% elif can_add_breakdowns %}<p class="muted">The full transaction amount has been allocated.</p>{% endif %}
+  {% if can_add_breakdowns %}<p class="muted"><a href="{% url 'transaction_edit' entry.id %}">Edit transaction to add or update subtransactions.</a></p>{% endif %}
 </section>
 <section class="box">
   <h2>Attachments</h2>

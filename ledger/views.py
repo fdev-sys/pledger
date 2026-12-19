@@ -1110,15 +1110,16 @@ def transaction_edit(request, entry_id):
             if not breakdown_formset.is_valid():
                 form.add_error(None, "Please correct the subtransactions below.")
             else:
-                for breakdown_form in breakdown_formset.forms:
-                    cleaned_data = getattr(breakdown_form, "cleaned_data", {})
-                    if cleaned_data.get("DELETE") and breakdown_form.instance.pk:
-                        breakdown_form.instance.delete()
                 try:
-                    update_transaction(entry, **form.cleaned_data)
-                    for breakdown in breakdown_formset.save(commit=False):
-                        breakdown.transaction = entry
-                        breakdown.save()
+                    with transaction.atomic():
+                        for breakdown_form in breakdown_formset.forms:
+                            cleaned_data = getattr(breakdown_form, "cleaned_data", {})
+                            if cleaned_data.get("DELETE") and breakdown_form.instance.pk:
+                                breakdown_form.instance.delete()
+                        update_transaction(entry, **form.cleaned_data)
+                        for breakdown in breakdown_formset.save(commit=False):
+                            breakdown.transaction = entry
+                            breakdown.save()
                 except ValidationError as error:
                     form.add_error(None, error)
                 else:
@@ -1162,22 +1163,10 @@ def transaction_detail(request, entry_id):
         and not entry.closing_boundary
         and not project_funding
     )
-    breakdown_form = TransactionBreakdownForm(request.POST or None, transaction=entry)
     if request.method == "POST" and request.POST.get("action") == "add_breakdown":
-        if not can_add_breakdowns:
-            messages.error(request, "Subtransactions are not allowed on transfers or year-end closings.")
-            return redirect("transaction_detail", entry_id=entry.id)
-        if breakdown_form.is_valid():
-            breakdown = breakdown_form.save(commit=False)
-            breakdown.transaction = entry
-            try:
-                breakdown.save()
-            except ValidationError as error:
-                breakdown_form.add_error(None, error)
-            else:
-                messages.success(request, "Subtransaction added.")
-                return redirect("transaction_detail", entry_id=entry.id)
-    elif request.method == "POST" and request.POST.get("action") != "add_breakdown" and attachment_form.is_valid():
+        messages.error(request, "Add subtransactions from the transaction edit page.")
+        return redirect("transaction_edit", entry_id=entry.id)
+    if request.method == "POST" and attachment_form.is_valid():
         try:
             add_attachment(
                 user=request.user,
@@ -1200,7 +1189,6 @@ def transaction_detail(request, entry_id):
             "breakdowns": breakdowns,
             "breakdown_total": breakdown_total,
             "breakdown_remaining": entry.amount - breakdown_total,
-            "breakdown_form": breakdown_form,
             "can_add_breakdowns": can_add_breakdowns,
             "preference": preference,
         },

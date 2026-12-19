@@ -718,29 +718,65 @@ class TransactionEditingTests(TestCase):
             narration="Shopping",
         )
         detail_url = reverse("transaction_detail", args=(entry.id,))
-        response = self.client.post(detail_url, {
+        edit_url = reverse("transaction_edit", args=(entry.id,))
+        direct_add = self.client.post(detail_url, {
             "action": "add_breakdown",
             "description": "Groceries",
             "amount": "40",
+        })
+        self.assertRedirects(direct_add, edit_url)
+        self.assertEqual(entry.breakdowns.count(), 0)
+
+        response = self.client.post(edit_url, {
+            "kind": Transaction.WITHDRAWAL,
+            "account": self.cash.id,
+            "amount": "100",
+            "fee": "0",
+            "label": "expense",
+            "narration": "Shopping",
+            "occurred_at": "",
+            "breakdowns-TOTAL_FORMS": "1",
+            "breakdowns-INITIAL_FORMS": "0",
+            "breakdowns-MIN_NUM_FORMS": "0",
+            "breakdowns-MAX_NUM_FORMS": "1000",
+            "breakdowns-0-id": "",
+            "breakdowns-0-description": "Groceries",
+            "breakdowns-0-amount": "40",
         })
         self.assertRedirects(response, detail_url)
         breakdown = entry.breakdowns.get()
         self.assertEqual(breakdown.description, "Groceries")
         self.assertEqual(breakdown.amount, Decimal("40"))
 
-        response = self.client.post(detail_url, {
-            "action": "add_breakdown",
-            "description": "Too much",
-            "amount": "61",
+        response = self.client.post(edit_url, {
+            "kind": Transaction.WITHDRAWAL,
+            "account": self.cash.id,
+            "amount": "100",
+            "fee": "0",
+            "label": "expense",
+            "narration": "Shopping",
+            "occurred_at": "",
+            "breakdowns-TOTAL_FORMS": "2",
+            "breakdowns-INITIAL_FORMS": "1",
+            "breakdowns-MIN_NUM_FORMS": "0",
+            "breakdowns-MAX_NUM_FORMS": "1000",
+            "breakdowns-0-id": str(breakdown.id),
+            "breakdowns-0-description": "Groceries",
+            "breakdowns-0-amount": "40",
+            "breakdowns-0-DELETE": "",
+            "breakdowns-1-id": "",
+            "breakdowns-1-description": "Too much",
+            "breakdowns-1-amount": "61",
+            "breakdowns-1-DELETE": "",
         })
         self.assertContains(response, "cannot exceed")
         self.assertEqual(entry.breakdowns.count(), 1)
 
-        edit_url = reverse(
+        breakdown_edit_url = reverse(
             "transaction_breakdown_edit",
             args=(entry.id, breakdown.id),
         )
-        response = self.client.post(edit_url, {
+        response = self.client.post(breakdown_edit_url, {
             "description": "Food and groceries",
             "amount": "60",
         })
@@ -767,19 +803,8 @@ class TransactionEditingTests(TestCase):
         )
         detail_url = reverse("transaction_detail", args=(entry.id,))
         response = self.client.get(detail_url)
-        self.assertContains(response, "Add subtransaction")
-
-        response = self.client.post(
-            detail_url,
-            {
-                "action": "add_breakdown",
-                "description": "Invoice A",
-                "amount": "120.00",
-            },
-        )
-        self.assertRedirects(response, detail_url)
-        self.assertEqual(entry.breakdowns.get().description, "Invoice A")
-        self.assertEqual(entry.breakdowns.get().amount, Decimal("120.00"))
+        self.assertNotContains(response, "Add subtransaction")
+        self.assertContains(response, "Edit transaction to add or update subtransactions.")
 
         edit_response = self.client.post(
             reverse("transaction_edit", args=(entry.id,)),
@@ -792,10 +817,10 @@ class TransactionEditingTests(TestCase):
                 "narration": "Client payment",
                 "occurred_at": "",
                 "breakdowns-TOTAL_FORMS": "1",
-                "breakdowns-INITIAL_FORMS": "1",
+                "breakdowns-INITIAL_FORMS": "0",
                 "breakdowns-MIN_NUM_FORMS": "0",
                 "breakdowns-MAX_NUM_FORMS": "1000",
-                "breakdowns-0-id": str(entry.breakdowns.get().id),
+                "breakdowns-0-id": "",
                 "breakdowns-0-transaction": str(entry.id),
                 "breakdowns-0-description": "Invoice A and B",
                 "breakdowns-0-amount": "200.00",
