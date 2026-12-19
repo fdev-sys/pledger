@@ -1188,15 +1188,33 @@ def transaction_detail(request, entry_id):
     attachment_form = AttachmentForm(request.POST or None, request.FILES or None)
     breakdowns = entry.breakdowns.all()
     breakdown_total = breakdowns.aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    breakdown_remaining = entry.amount - breakdown_total
     can_add_breakdowns = (
         not entry.transfer_id
         and not entry.closing_boundary
         and not project_funding
     )
+    breakdown_form = TransactionBreakdownForm(
+        request.POST if request.POST.get("action") == "add_breakdown" else None,
+        transaction=entry,
+    )
     if request.method == "POST" and request.POST.get("action") == "add_breakdown":
-        messages.error(request, "Add subtransactions from the transaction edit page.")
-        return redirect("transaction_edit", entry_id=entry.id)
-    if request.method == "POST" and attachment_form.is_valid():
+        if not can_add_breakdowns:
+            messages.error(request, "Subtransactions are not allowed on transfers or year-end closings.")
+            return redirect("transaction_detail", entry_id=entry.id)
+        if breakdown_remaining <= 0:
+            breakdown_form.add_error(None, "The full transaction amount is already allocated.")
+        elif breakdown_form.is_valid():
+            breakdown = breakdown_form.save(commit=False)
+            breakdown.transaction = entry
+            try:
+                breakdown.save()
+            except ValidationError as error:
+                breakdown_form.add_error(None, error)
+            else:
+                messages.success(request, "Subtransaction added.")
+                return redirect("transaction_detail", entry_id=entry.id)
+    elif request.method == "POST" and attachment_form.is_valid():
         try:
             add_attachment(
                 user=request.user,
@@ -1218,7 +1236,8 @@ def transaction_detail(request, entry_id):
             "attachment_form": attachment_form,
             "breakdowns": breakdowns,
             "breakdown_total": breakdown_total,
-            "breakdown_remaining": entry.amount - breakdown_total,
+            "breakdown_remaining": breakdown_remaining,
+            "breakdown_form": breakdown_form,
             "can_add_breakdowns": can_add_breakdowns,
             "preference": preference,
         },

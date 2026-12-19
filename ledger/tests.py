@@ -726,8 +726,8 @@ class TransactionEditingTests(TestCase):
             "description": "Groceries",
             "amount": "40",
         })
-        self.assertRedirects(direct_add, edit_url)
-        self.assertEqual(entry.breakdowns.count(), 0)
+        self.assertRedirects(direct_add, detail_url)
+        self.assertEqual(entry.breakdowns.count(), 1)
 
         response = self.client.post(edit_url, {
             "kind": Transaction.WITHDRAWAL,
@@ -738,12 +738,13 @@ class TransactionEditingTests(TestCase):
             "narration": "Shopping",
             "occurred_at": "",
             "breakdowns-TOTAL_FORMS": "1",
-            "breakdowns-INITIAL_FORMS": "0",
+            "breakdowns-INITIAL_FORMS": "1",
             "breakdowns-MIN_NUM_FORMS": "0",
             "breakdowns-MAX_NUM_FORMS": "1000",
-            "breakdowns-0-id": "",
+            "breakdowns-0-id": str(entry.breakdowns.get().id),
             "breakdowns-0-description": "Groceries",
             "breakdowns-0-amount": "40",
+            "breakdowns-0-DELETE": "",
         })
         self.assertRedirects(response, detail_url)
         breakdown = entry.breakdowns.get()
@@ -805,8 +806,19 @@ class TransactionEditingTests(TestCase):
         )
         detail_url = reverse("transaction_detail", args=(entry.id,))
         response = self.client.get(detail_url)
-        self.assertNotContains(response, "Add subtransaction")
-        self.assertContains(response, "Edit transaction to add or update subtransactions.")
+        self.assertContains(response, "Add subtransaction")
+        self.assertContains(response, "Narration")
+
+        add_response = self.client.post(
+            detail_url,
+            {
+                "action": "add_breakdown",
+                "description": "Invoice A",
+                "amount": "120.00",
+            },
+        )
+        self.assertRedirects(add_response, detail_url)
+        self.assertEqual(entry.breakdowns.get().amount, Decimal("120.00"))
 
         edit_response = self.client.post(
             reverse("transaction_edit", args=(entry.id,)),
@@ -819,10 +831,10 @@ class TransactionEditingTests(TestCase):
                 "narration": "Client payment",
                 "occurred_at": "",
                 "breakdowns-TOTAL_FORMS": "1",
-                "breakdowns-INITIAL_FORMS": "0",
+                "breakdowns-INITIAL_FORMS": "1",
                 "breakdowns-MIN_NUM_FORMS": "0",
                 "breakdowns-MAX_NUM_FORMS": "1000",
-                "breakdowns-0-id": "",
+                "breakdowns-0-id": str(entry.breakdowns.get().id),
                 "breakdowns-0-transaction": str(entry.id),
                 "breakdowns-0-description": "Invoice A and B",
                 "breakdowns-0-amount": "200.00",

@@ -211,13 +211,23 @@ class TransactionBreakdownForm(forms.ModelForm):
         model = TransactionBreakdown
         fields = ("description", "amount")
         widgets = {
-            "description": forms.TextInput(attrs={"placeholder": "What was purchased?"}),
+            "description": forms.TextInput(attrs={"placeholder": "What is this portion for?"}),
             "amount": forms.NumberInput(attrs={"step": "0.01", "min": "0.01"}),
         }
+        labels = {"description": "Narration"}
 
     def __init__(self, *args, transaction=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.transaction = transaction
+        if transaction is not None:
+            existing_total = (
+                transaction.breakdowns.exclude(pk=getattr(self.instance, "pk", None))
+                .aggregate(total=Sum("amount"))["total"]
+                or Decimal("0")
+            )
+            self.fields["amount"].widget.attrs["max"] = str(
+                max(Decimal("0.01"), transaction.amount - existing_total)
+            )
 
     def clean(self):
         cleaned_data = super().clean()

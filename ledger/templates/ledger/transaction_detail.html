@@ -37,7 +37,16 @@
   {% else %}
   <p>No subtransactions recorded.</p>
   {% endif %}
-  {% if can_add_breakdowns %}<p class="muted"><a href="{% url 'transaction_edit' entry.id %}">Edit transaction to add or update subtransactions.</a></p>{% endif %}
+  {% if can_add_breakdowns and breakdown_remaining > 0 %}
+    <form method="post" class="subtransaction-form">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="add_breakdown">
+      {{ breakdown_form.as_p }}
+      <button type="submit">Add subtransaction</button>
+    </form>
+  {% elif can_add_breakdowns %}
+    <p class="muted">The full transaction amount is already allocated.</p>
+  {% endif %}
 </section>
 <section class="box">
   <h2>Attachments</h2>
