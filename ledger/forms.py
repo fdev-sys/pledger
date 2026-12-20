@@ -11,6 +11,7 @@ from .services import safe_response_content_type
 from .models import (
     Account,
     AccountGroup,
+    FinancialSnapshotJustification,
     FinancialSnapshotTemplate,
     InvestmentAccount,
     InvestmentBalanceAccount,
@@ -423,6 +424,51 @@ class InvestmentPayoutForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         if account is not None:
             self.instance.account = account
+
+
+class FinancialSnapshotJustificationForm(forms.ModelForm):
+    class Meta:
+        model = FinancialSnapshotJustification
+        fields = ("amount", "narration")
+        widgets = {
+            "amount": forms.NumberInput(attrs={"step": "0.01"}),
+            "narration": forms.TextInput(attrs={"placeholder": "Explain this portion of the change"}),
+        }
+
+    def __init__(self, *args, snapshot=None, category=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.snapshot = snapshot
+        self.category = category
+        if snapshot is not None and category is not None:
+            difference = (
+                snapshot.ledger_difference
+                if category == FinancialSnapshotJustification.LEDGER
+                else snapshot.investment_difference
+            )
+            already_justified = snapshot.justified_amount(category)
+            if difference is not None:
+                remaining = difference - already_justified
+                self.fields["amount"].initial = remaining
+                help_text = f"Remaining difference to justify: {remaining}"
+                self.fields["amount"].help_text = help_text
+
+    def clean(self):
+        cleaned = super().clean()
+        amount = cleaned.get("amount")
+        if self.snapshot is None or self.category is None or amount is None:
+            return cleaned
+        difference = (
+            self.snapshot.ledger_difference
+            if self.category == FinancialSnapshotJustification.LEDGER
+            else self.snapshot.investment_difference
+        )
+        if difference is None:
+            raise forms.ValidationError("A previous snapshot is required to justify a difference.")
+        justified = self.snapshot.justified_amount(self.category)
+        projected = justified + amount
+        if abs(projected) > abs(difference) or (difference and projected * difference < 0):
+            self.add_error("amount", "Justifications cannot exceed or point away from the difference.")
+        return cleaned
 
 
 class FinancialSnapshotSelectionMixin:

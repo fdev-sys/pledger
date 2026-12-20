@@ -28,6 +28,7 @@ from .models import (
     AccountOwner,
     FinancialSnapshot,
     FinancialSnapshotEntry,
+    FinancialSnapshotJustification,
     FinancialSnapshotTemplate,
     InvestmentAccount,
     InvestmentBalanceAccount,
@@ -2104,6 +2105,128 @@ class FinancialSnapshotTests(TestCase):
         self.assertEqual(invalid.status_code, 200)
         self.assertContains(invalid, "Select at least one account or project")
         self.assertFalse(FinancialSnapshot.objects.filter(user=self.user).exists())
+
+    def test_ledger_and_investment_differences_are_justified_separately(self):
+        first = capture_financial_snapshot(
+            user=self.user,
+            name="Before justification",
+            ledger_accounts=[self.asset],
+            investment_accounts=[self.investment_account],
+        )
+        create_transaction(
+            user=self.user,
+            kind=Transaction.DEPOSIT,
+            account=self.asset,
+            amount=Decimal("300.00"),
+            narration="Ledger change",
+        )
+        record_investment_balance_adjustment(
+            account=self.investment_account,
+            amount=Decimal("-250.00"),
+            narration="Investment decline",
+        )
+        current = capture_financial_snapshot(
+            user=self.user,
+            name="After justification",
+            ledger_accounts=[self.asset],
+            investment_accounts=[self.investment_account],
+        )
+
+        self.assertEqual(current.ledger_difference, Decimal("300.00"))
+        self.assertEqual(current.investment_difference, Decimal("-250.00"))
+        self.assertFalse(current.ledger_confirmed)
+        self.assertFalse(current.investment_confirmed)
+
+        self.client.force_login(self.user)
+        ledger_response = self.client.post(
+            reverse(
+                "snapshot_justification_create",
+                args=(current.id, FinancialSnapshotJustification.LEDGER),
+            ),
+            {"amount": "300.00", "narration": "Confirmed bank transfer"},
+        )
+        self.assertRedirects(
+            ledger_response,
+            reverse("snapshot_detail", args=(current.id,)),
+        )
+        self.assertTrue(current.ledger_confirmed)
+        self.assertFalse(current.investment_confirmed)
+        detail = self.client.get(reverse("snapshot_detail", args=(current.id,)))
+        self.assertContains(detail, "CONFIRMED", count=1)
+
+        investment_response = self.client.post(
+            reverse(
+                "snapshot_justification_create",
+                args=(current.id, FinancialSnapshotJustification.INVESTMENT),
+            ),
+            {"amount": "-250.00", "narration": "Market decline"},
+        )
+        self.assertRedirects(
+            investment_response,
+            reverse("snapshot_detail", args=(current.id,)),
+        )
+        self.assertTrue(current.investment_confirmed)
+        detail = self.client.get(reverse("snapshot_detail", args=(current.id,)))
+        self.assertContains(detail, "CONFIRMED", count=2)
+        self.assertEqual(first.id, current.previous_snapshot_id)
+
+    def test_snapshot_justification_rejects_overrun_or_wrong_direction(self):
+        capture_financial_snapshot(
+            user=self.user,
+            name="Initial",
+            ledger_accounts=[self.asset],
+        )
+        create_transaction(
+            user=self.user,
+            kind=Transaction.DEPOSIT,
+            account=self.asset,
+            amount=Decimal("100.00"),
+            narration="Increase",
+        )
+        current = capture_financial_snapshot(
+            user=self.user,
+            name="Current",
+            ledger_accounts=[self.asset],
+        )
+        self.client.force_login(self.user)
+
+        response = self.client.post(
+            reverse(
+                "snapshot_justification_create",
+                args=(current.id, FinancialSnapshotJustification.LEDGER),
+            ),
+            {"amount": "101.00", "narration": "Too much"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "cannot exceed or point away")
+        self.assertFalse(FinancialSnapshotJustification.objects.exists())
+
+        response = self.client.post(
+            reverse(
+                "snapshot_justification_create",
+                args=(current.id, FinancialSnapshotJustification.LEDGER),
+            ),
+            {"amount": "-100.00", "narration": "Wrong direction"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(FinancialSnapshotJustification.objects.exists())
+
+    def test_snapshot_justification_requires_previous_snapshot(self):
+        current = capture_financial_snapshot(
+            user=self.user,
+            name="First snapshot",
+            ledger_accounts=[self.asset],
+        )
+        self.client.force_login(self.user)
+        response = self.client.post(
+            reverse(
+                "snapshot_justification_create",
+                args=(current.id, FinancialSnapshotJustification.LEDGER),
+            ),
+            {"amount": "10.00", "narration": "No previous value"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "A previous snapshot is required")
 
     def test_snapshot_templates_can_be_applied_edited_and_deleted(self):
         template = FinancialSnapshotTemplate.objects.create(

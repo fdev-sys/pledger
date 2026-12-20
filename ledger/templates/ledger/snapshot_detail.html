@@ -17,6 +17,22 @@
   <span>Previous net position: <strong>{{ snapshot.previous_snapshot.net_position }}</strong></span>
   <span>Current change: <strong>{{ snapshot.net_difference }}</strong></span>
 </section>
+<section class="snapshot-justification-grid">
+  <div class="box">
+    <div class="page-heading"><h2>Ledger difference</h2>{% if snapshot.ledger_confirmed %}<span class="badge badge-confirmed">CONFIRMED</span>{% endif %}</div>
+    <p class="muted">Current {{ snapshot.ledger_net_value }} · Previous {{ snapshot.previous_snapshot.ledger_net_value }} · Difference <strong>{{ snapshot.ledger_difference }}</strong></p>
+    <p class="muted">Justified {{ snapshot.ledger_justified_amount }} of {{ snapshot.ledger_difference }}</p>
+    <ul class="attachment-list">{% for justification in ledger_justifications %}<li>{{ justification.narration }} · {{ justification.amount }}</li>{% empty %}<li>No ledger justifications recorded.</li>{% endfor %}</ul>
+    {% if not snapshot.ledger_confirmed %}<form method="post" action="{% url 'snapshot_justification_create' snapshot.id 'ledger' %}">{% csrf_token %}{{ ledger_justification_form.as_p }}<button type="submit">Add ledger justification</button></form>{% endif %}
+  </div>
+  <div class="box">
+    <div class="page-heading"><h2>Investment difference</h2>{% if snapshot.investment_confirmed %}<span class="badge badge-confirmed">CONFIRMED</span>{% endif %}</div>
+    <p class="muted">Current {{ snapshot.investment_value }} · Previous {{ snapshot.previous_snapshot.investment_value }} · Difference <strong>{{ snapshot.investment_difference }}</strong></p>
+    <p class="muted">Justified {{ snapshot.investment_justified_amount }} of {{ snapshot.investment_difference }}</p>
+    <ul class="attachment-list">{% for justification in investment_justifications %}<li>{{ justification.narration }} · {{ justification.amount }}</li>{% empty %}<li>No investment justifications recorded.</li>{% endfor %}</ul>
+    {% if not snapshot.investment_confirmed %}<form method="post" action="{% url 'snapshot_justification_create' snapshot.id 'investment' %}">{% csrf_token %}{{ investment_justification_form.as_p }}<button type="submit">Add investment justification</button></form>{% endif %}
+  </div>
+</section>
 {% endif %}
 <section class="box">
   <h2>Frozen account values</h2>

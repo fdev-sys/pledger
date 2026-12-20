@@ -12,7 +12,7 @@ from django.urls import reverse_lazy
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.db.models import Sum
-from django.http import HttpResponse
+from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils.http import content_disposition_header
 from django.utils import timezone
@@ -23,6 +23,7 @@ from .forms import (
     AttachmentForm,
     ConnectionRequestForm,
     FinancialSnapshotForm,
+    FinancialSnapshotJustificationForm,
     FinancialSnapshotTemplateForm,
     GroupForm,
     InvestmentAccountForm,
@@ -49,6 +50,7 @@ from .models import (
     AccountGroup,
     AccountOwner,
     FinancialSnapshot,
+    FinancialSnapshotJustification,
     FinancialSnapshotTemplate,
     InvestmentAccount,
     InvestmentBalanceAccount,
@@ -1465,10 +1467,79 @@ def snapshot_detail(request, snapshot_id):
         user=request.user,
     )
     entries = snapshot.entries.all()
+    ledger_form = FinancialSnapshotJustificationForm(
+        snapshot=snapshot,
+        category=FinancialSnapshotJustification.LEDGER,
+    )
+    investment_form = FinancialSnapshotJustificationForm(
+        snapshot=snapshot,
+        category=FinancialSnapshotJustification.INVESTMENT,
+    )
     return render(
         request,
         "ledger/snapshot_detail.html",
-        {"snapshot": snapshot, "entries": entries},
+        {
+            "snapshot": snapshot,
+            "entries": entries,
+            "ledger_justifications": snapshot.justifications.filter(
+                category=FinancialSnapshotJustification.LEDGER
+            ),
+            "investment_justifications": snapshot.justifications.filter(
+                category=FinancialSnapshotJustification.INVESTMENT
+            ),
+            "ledger_justification_form": ledger_form,
+            "investment_justification_form": investment_form,
+        },
+    )
+
+
+@login_required
+@require_POST
+def snapshot_justification_create(request, snapshot_id, category):
+    snapshot = get_object_or_404(
+        FinancialSnapshot,
+        id=snapshot_id,
+        user=request.user,
+    )
+    if category not in dict(FinancialSnapshotJustification.CATEGORIES):
+        raise Http404
+    form = FinancialSnapshotJustificationForm(
+        request.POST,
+        snapshot=snapshot,
+        category=category,
+    )
+    if form.is_valid():
+        justification = form.save(commit=False)
+        justification.snapshot = snapshot
+        justification.category = category
+        justification.full_clean()
+        justification.save()
+        messages.success(request, "Snapshot difference justified.")
+        return redirect("snapshot_detail", snapshot_id=snapshot.id)
+    if not snapshot.previous_snapshot:
+        messages.error(request, "A previous snapshot is required to justify a difference.")
+    entries = snapshot.entries.all()
+    ledger_form = form if category == FinancialSnapshotJustification.LEDGER else FinancialSnapshotJustificationForm(
+        snapshot=snapshot, category=FinancialSnapshotJustification.LEDGER
+    )
+    investment_form = form if category == FinancialSnapshotJustification.INVESTMENT else FinancialSnapshotJustificationForm(
+        snapshot=snapshot, category=FinancialSnapshotJustification.INVESTMENT
+    )
+    return render(
+        request,
+        "ledger/snapshot_detail.html",
+        {
+            "snapshot": snapshot,
+            "entries": entries,
+            "ledger_justifications": snapshot.justifications.filter(
+                category=FinancialSnapshotJustification.LEDGER
+            ),
+            "investment_justifications": snapshot.justifications.filter(
+                category=FinancialSnapshotJustification.INVESTMENT
+            ),
+            "ledger_justification_form": ledger_form,
+            "investment_justification_form": investment_form,
+        },
     )
 
 

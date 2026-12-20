@@ -790,13 +790,80 @@ class FinancialSnapshot(models.Model):
         ordering = ("-captured_at", "-id")
 
     @property
+    def ledger_difference(self):
+        if not self.previous_snapshot:
+            return None
+        return self.ledger_net_value - self.previous_snapshot.ledger_net_value
+
+    @property
+    def investment_difference(self):
+        if not self.previous_snapshot:
+            return None
+        return self.investment_value - self.previous_snapshot.investment_value
+
+    @property
     def net_difference(self):
         if not self.previous_snapshot:
             return None
         return self.net_position - self.previous_snapshot.net_position
 
+    def justified_amount(self, category):
+        return self.justifications.filter(category=category).aggregate(
+            total=Sum("amount")
+        )["total"] or Decimal("0")
+
+    def justification_confirmed(self, category):
+        difference = (
+            self.ledger_difference
+            if category == FinancialSnapshotJustification.LEDGER
+            else self.investment_difference
+        )
+        return difference is not None and self.justified_amount(category) == difference
+
+    @property
+    def ledger_justified_amount(self):
+        return self.justified_amount(FinancialSnapshotJustification.LEDGER)
+
+    @property
+    def investment_justified_amount(self):
+        return self.justified_amount(FinancialSnapshotJustification.INVESTMENT)
+
+    @property
+    def ledger_confirmed(self):
+        return self.justification_confirmed(FinancialSnapshotJustification.LEDGER)
+
+    @property
+    def investment_confirmed(self):
+        return self.justification_confirmed(FinancialSnapshotJustification.INVESTMENT)
+
     def __str__(self):
         return self.name
+
+
+class FinancialSnapshotJustification(models.Model):
+    LEDGER = "ledger"
+    INVESTMENT = "investment"
+    CATEGORIES = ((LEDGER, "Ledger"), (INVESTMENT, "Investment"))
+
+    snapshot = models.ForeignKey(
+        FinancialSnapshot, related_name="justifications", on_delete=models.CASCADE
+    )
+    category = models.CharField(max_length=12, choices=CATEGORIES)
+    amount = models.DecimalField(max_digits=18, decimal_places=2)
+    narration = models.CharField(max_length=500)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("created_at", "id")
+
+    def clean(self):
+        super().clean()
+        from django.core.exceptions import ValidationError
+
+        if self.amount == 0:
+            raise ValidationError("Justification amount cannot be zero.")
+        if not self.narration or not self.narration.strip():
+            raise ValidationError("Justification narration is required.")
 
 
 class FinancialSnapshotEntry(models.Model):

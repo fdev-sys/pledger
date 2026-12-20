@@ -5,6 +5,7 @@ from .models import (
     AccountGroup,
     FinancialSnapshot,
     FinancialSnapshotEntry,
+    FinancialSnapshotJustification,
     FinancialSnapshotTemplate,
     InvestmentAccount,
     InvestmentBalanceAccount,
@@ -65,6 +66,7 @@ admin.site.register(ProjectEntry)
 admin.site.register(ProjectFunding)
 admin.site.register(FinancialSnapshot)
 admin.site.register(FinancialSnapshotEntry)
+admin.site.register(FinancialSnapshotJustification)
 admin.site.register(FinancialSnapshotTemplate)
 admin.site.register(InvestmentAccount)
 admin.site.register(InvestmentBalanceAccount)
