@@ -18,7 +18,7 @@
   <div class="table-wrap"><table><thead><tr><th>Snapshot</th><th>Captured</th><th>Ledger net</th><th>Investments</th><th>Projects</th><th>Net position</th><th>Previous net</th><th>Difference</th><th>Actions</th></tr></thead><tbody>
   {% for snapshot in snapshots %}
     <tr>
-      <td><strong>{{ snapshot.name }}</strong></td>
+      <td><strong>{{ snapshot.name }}</strong>{% if snapshot.is_confirmed %} <span class="badge badge-confirmed">CONFIRMED</span>{% endif %}</td>
       <td>{{ snapshot.captured_at|date:"Y-m-d H:i" }}</td>
       <td>{{ snapshot.ledger_net_value }}</td>
       <td>{{ snapshot.investment_value }}</td>
@@ -26,7 +26,7 @@
       <td><strong>{{ snapshot.net_position }}</strong></td>
       <td>{% if snapshot.previous_snapshot %}{{ snapshot.previous_snapshot.net_position }}{% endif %}</td>
       <td>{% if snapshot.net_difference is not None %}{{ snapshot.net_difference }}{% endif %}</td>
-      <td><div class="actions"><a href="{% url 'snapshot_detail' snapshot.id %}">View</a><a href="{% url 'snapshot_export' snapshot.id %}">CSV</a></div></td>
+      <td><div class="actions"><a href="{% url 'snapshot_detail' snapshot.id %}">View</a><a href="{% url 'snapshot_export' snapshot.id %}">CSV</a><form class="inline-form" method="post" action="{% url 'snapshot_delete' snapshot.id %}">{% csrf_token %}<button class="link-button danger-link" type="submit">Delete</button></form></div></td>
     </tr>
   {% empty %}<tr><td colspan="9">No snapshots captured yet.</td></tr>{% endfor %}
   </tbody></table></div>

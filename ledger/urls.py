@@ -22,6 +22,7 @@ urlpatterns = [
     path("snapshots/templates/<int:template_id>/edit/", views.snapshot_template_edit, name="snapshot_template_edit"),
     path("snapshots/templates/<int:template_id>/delete/", views.snapshot_template_delete, name="snapshot_template_delete"),
     path("snapshots/<int:snapshot_id>/", views.snapshot_detail, name="snapshot_detail"),
+    path("snapshots/<int:snapshot_id>/delete/", views.snapshot_delete, name="snapshot_delete"),
     path("snapshots/<int:snapshot_id>/justifications/<str:category>/create/", views.snapshot_justification_create, name="snapshot_justification_create"),
     path("snapshots/<int:snapshot_id>/export.csv", views.snapshot_export, name="snapshot_export"),
     path("login/", auth_views.LoginView.as_view(), name="login"),

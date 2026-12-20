@@ -186,6 +186,28 @@ class LedgerServiceTests(TestCase):
         )
         self.assertEqual(self.cash.current_balance, Decimal("147.00"))
 
+    def test_dashboard_summary_separates_liabilities_and_transaction_count(self):
+        liability = Account.objects.create(
+            user=self.user,
+            account_code="CARD",
+            name="Credit card",
+            account_type=Account.LIABILITY,
+            opening_deposit=Decimal("300.00"),
+        )
+        create_transaction(
+            user=self.user,
+            kind=Transaction.DEPOSIT,
+            account=self.cash,
+            amount=Decimal("1000.00"),
+            narration="Asset funding",
+        )
+        summary = ledger_summary(self.user)
+
+        self.assertEqual(summary["transaction_count"], 1)
+        self.assertEqual(summary["ledger_net"], Decimal("700.00"))
+        self.assertEqual(summary["net_liabilities"], Decimal("300.00"))
+        self.assertEqual(liability.current_balance, Decimal("300.00"))
+
     def test_attachment_limit_is_per_transaction(self):
         entry = create_transaction(
             user=self.user,
@@ -361,7 +383,11 @@ class LedgerServiceTests(TestCase):
                 response = self.client.get(reverse(url_name))
                 self.assertEqual(response.status_code, 200)
         dashboard = self.client.get(reverse("dashboard"))
-        self.assertContains(dashboard, "Net balance")
+        self.assertContains(dashboard, "Total transactions")
+        self.assertContains(dashboard, "Ledger net")
+        self.assertContains(dashboard, "Net liabilities")
+        self.assertNotContains(dashboard, "Total deposits")
+        self.assertNotContains(dashboard, "Total withdrawals")
         response = self.client.get(reverse("account_list"))
         self.assertNotContains(response, other_account.name)
 
@@ -2151,6 +2177,7 @@ class FinancialSnapshotTests(TestCase):
         )
         self.assertTrue(current.ledger_confirmed)
         self.assertFalse(current.investment_confirmed)
+        self.assertFalse(current.is_confirmed)
         detail = self.client.get(reverse("snapshot_detail", args=(current.id,)))
         self.assertContains(detail, "CONFIRMED", count=1)
 
@@ -2166,8 +2193,13 @@ class FinancialSnapshotTests(TestCase):
             reverse("snapshot_detail", args=(current.id,)),
         )
         self.assertTrue(current.investment_confirmed)
+        self.assertTrue(current.is_confirmed)
         detail = self.client.get(reverse("snapshot_detail", args=(current.id,)))
-        self.assertContains(detail, "CONFIRMED", count=2)
+        self.assertContains(detail, "CONFIRMED", count=3)
+        self.assertContains(
+            self.client.get(reverse("snapshot_list")),
+            "CONFIRMED",
+        )
         self.assertEqual(first.id, current.previous_snapshot_id)
 
     def test_snapshot_justification_rejects_overrun_or_wrong_direction(self):
@@ -2227,6 +2259,31 @@ class FinancialSnapshotTests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "A previous snapshot is required")
+
+    def test_snapshot_delete_is_owner_scoped_and_post_only(self):
+        snapshot = capture_financial_snapshot(
+            user=self.user,
+            name="Delete me",
+            ledger_accounts=[self.asset],
+        )
+        self.client.force_login(self.user)
+        self.assertEqual(
+            self.client.get(reverse("snapshot_delete", args=(snapshot.id,))).status_code,
+            405,
+        )
+
+        other = get_user_model().objects.create_user("snapshot-deleter", password="password")
+        self.client.force_login(other)
+        self.assertEqual(
+            self.client.post(reverse("snapshot_delete", args=(snapshot.id,))).status_code,
+            404,
+        )
+        self.assertTrue(FinancialSnapshot.objects.filter(pk=snapshot.id).exists())
+
+        self.client.force_login(self.user)
+        response = self.client.post(reverse("snapshot_delete", args=(snapshot.id,)))
+        self.assertRedirects(response, reverse("snapshot_list"))
+        self.assertFalse(FinancialSnapshot.objects.filter(pk=snapshot.id).exists())
 
     def test_snapshot_templates_can_be_applied_edited_and_deleted(self):
         template = FinancialSnapshotTemplate.objects.create(

@@ -778,10 +778,22 @@ def ledger_summary(user):
     )
     net_deposits = totals["deposits"] - totals["deposit_fees"]
     net_withdrawals = totals["withdrawals"] + totals["withdrawal_fees"]
+    financial_accounts = accounts.exclude(account_type=Account.PROXY)
+    asset_balance = sum(
+        (account.current_balance for account in financial_accounts.exclude(account_type=Account.LIABILITY)),
+        Decimal("0"),
+    )
+    liability_balance = sum(
+        (account.current_balance for account in financial_accounts.filter(account_type=Account.LIABILITY)),
+        Decimal("0"),
+    )
     return {
         "deposits": totals["deposits"],
         "withdrawals": totals["withdrawals"],
         "balance": opening["deposits"] - opening["withdrawals"] + net_deposits - net_withdrawals,
+        "transaction_count": Transaction.objects.filter(user=user).count(),
+        "ledger_net": asset_balance - liability_balance,
+        "net_liabilities": liability_balance,
         "account_count": accounts.filter(active=True).count(),
     }
 

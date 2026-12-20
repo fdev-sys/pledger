@@ -1460,6 +1460,15 @@ def snapshot_template_delete(request, template_id):
 
 
 @login_required
+@require_POST
+def snapshot_delete(request, snapshot_id):
+    snapshot = get_object_or_404(FinancialSnapshot, id=snapshot_id, user=request.user)
+    snapshot.delete()
+    messages.success(request, "Financial snapshot deleted.")
+    return redirect("snapshot_list")
+
+
+@login_required
 def snapshot_detail(request, snapshot_id):
     snapshot = get_object_or_404(
         FinancialSnapshot.objects.select_related("previous_snapshot"),

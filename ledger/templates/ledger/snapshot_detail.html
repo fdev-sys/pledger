@@ -2,7 +2,7 @@
 {% block title %}{{ snapshot.name }} | Pledger{% endblock %}
 {% block content %}
 <div class="page-heading">
-  <div><h1>{{ snapshot.name }}</h1><p class="muted">Captured {{ snapshot.captured_at|date:"Y-m-d H:i" }}{% if snapshot.previous_snapshot %} · Compared with {{ snapshot.previous_snapshot.name }}{% endif %}</p></div>
+  <div><h1>{{ snapshot.name }}{% if snapshot.is_confirmed %} <span class="badge badge-confirmed">CONFIRMED</span>{% endif %}</h1><p class="muted">Captured {{ snapshot.captured_at|date:"Y-m-d H:i" }}{% if snapshot.previous_snapshot %} · Compared with {{ snapshot.previous_snapshot.name }}{% endif %}</p></div>
   <div class="actions"><a class="button" href="{% url 'snapshot_export' snapshot.id %}">Download CSV</a><a class="button secondary" href="{% url 'snapshot_list' %}">All snapshots</a></div>
 </div>
 {% if snapshot.notes %}<section class="box"><strong>Notes</strong><p>{{ snapshot.notes }}</p></section>{% endif %}

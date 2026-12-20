@@ -836,6 +836,14 @@ class FinancialSnapshot(models.Model):
     def investment_confirmed(self):
         return self.justification_confirmed(FinancialSnapshotJustification.INVESTMENT)
 
+    @property
+    def is_confirmed(self):
+        if not self.previous_snapshot:
+            return False
+        ledger_matches = self.ledger_difference == 0 or self.ledger_confirmed
+        investment_matches = self.investment_difference == 0 or self.investment_confirmed
+        return ledger_matches and investment_matches
+
     def __str__(self):
         return self.name
 
