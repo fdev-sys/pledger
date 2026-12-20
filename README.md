@@ -36,6 +36,12 @@ Open `http://127.0.0.1:8000/`. A normal account can also be created at `/signup/
 - Profile icons, email/name settings, and secure password changes
 - CSV exports
 
+Ledger net adds the signed balances of Entity and Liability accounts; Proxy
+accounts are excluded. Negative liability balances reduce the net value, while
+positive balances increase it. Existing snapshots retain their original totals,
+so comparisons across the liability calculation correction may include a
+one-time difference.
+
 ## Legacy Data Import
 
 Existing Flet/Pledger SQLite databases can be migrated without running the legacy

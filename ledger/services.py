@@ -634,11 +634,7 @@ def capture_financial_snapshot(
 
     for account in ledger_accounts:
         current_value = account.current_balance
-        contribution = current_value
-        if account.account_type == Account.LIABILITY:
-            contribution = -current_value
-        elif account.account_type == Account.PROXY:
-            contribution = Decimal("0")
+        contribution = Decimal("0") if account.account_type == Account.PROXY else current_value
         ledger_net_value += contribution
         add_entry(
             category=FinancialSnapshotEntry.LEDGER,
@@ -792,7 +788,7 @@ def ledger_summary(user):
         "withdrawals": totals["withdrawals"],
         "balance": opening["deposits"] - opening["withdrawals"] + net_deposits - net_withdrawals,
         "transaction_count": Transaction.objects.filter(user=user).count(),
-        "ledger_net": asset_balance - liability_balance,
+        "ledger_net": asset_balance + liability_balance,
         "net_liabilities": liability_balance,
         "account_count": accounts.filter(active=True).count(),
     }

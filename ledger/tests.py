@@ -204,9 +204,31 @@ class LedgerServiceTests(TestCase):
         summary = ledger_summary(self.user)
 
         self.assertEqual(summary["transaction_count"], 1)
-        self.assertEqual(summary["ledger_net"], Decimal("700.00"))
+        self.assertEqual(summary["ledger_net"], Decimal("1300.00"))
         self.assertEqual(summary["net_liabilities"], Decimal("300.00"))
         self.assertEqual(liability.current_balance, Decimal("300.00"))
+
+    def test_dashboard_net_adds_negative_liability_and_excludes_proxy(self):
+        Account.objects.create(
+            user=self.user, account_code="CARD", name="Credit card",
+            account_type=Account.LIABILITY, opening_withdrawal=Decimal("300.00"),
+        )
+        Account.objects.create(
+            user=self.user, account_code="PROXY", name="Proxy",
+            account_type=Account.PROXY, opening_deposit=Decimal("500.00"),
+        )
+        self.cash.opening_deposit = Decimal("1000.00")
+        self.cash.save()
+
+        summary = ledger_summary(self.user)
+        self.assertEqual(summary["ledger_net"], Decimal("700.00"))
+        self.assertEqual(summary["net_liabilities"], Decimal("-300.00"))
+        self.client.force_login(self.user)
+        self.assertContains(
+            self.client.get(reverse("dashboard")),
+            '<span>Ledger net</span><strong>700.00</strong>',
+            html=True,
+        )
 
     def test_attachment_limit_is_per_transaction(self):
         entry = create_transaction(
@@ -2030,11 +2052,13 @@ class FinancialSnapshotTests(TestCase):
             investment_accounts=[self.investment_account],
             projects=[self.project],
         )
-        self.assertEqual(first.ledger_net_value, Decimal("800.00"))
+        self.assertEqual(first.ledger_net_value, Decimal("1200.00"))
         self.assertEqual(first.investment_value, Decimal("5000.00"))
         self.assertEqual(first.project_value, Decimal("100.00"))
-        self.assertEqual(first.net_position, Decimal("5900.00"))
+        self.assertEqual(first.net_position, Decimal("6300.00"))
         self.assertEqual(first.entries.count(), 5)
+        liability_entry = first.entries.get(category=FinancialSnapshotEntry.LEDGER, source_id=self.liability.id)
+        self.assertEqual(liability_entry.net_contribution, Decimal("200.00"))
         proxy_entry = first.entries.get(category=FinancialSnapshotEntry.LEDGER, source_id=self.proxy.id)
         self.assertEqual(proxy_entry.current_value, Decimal("900.00"))
         self.assertEqual(proxy_entry.net_contribution, Decimal("0.00"))
@@ -2087,6 +2111,42 @@ class FinancialSnapshotTests(TestCase):
         new_entry = third.entries.get(source_id=new_investment_account.id)
         self.assertIsNone(new_entry.previous_value)
         self.assertIsNone(new_entry.difference)
+
+    def test_snapshot_adds_negative_liability_and_preserves_old_snapshot(self):
+        self.liability.opening_deposit = Decimal("0.00")
+        self.liability.opening_withdrawal = Decimal("200.00")
+        self.liability.save()
+        old = capture_financial_snapshot(
+            user=self.user, name="Old formula", ledger_accounts=[self.asset, self.liability]
+        )
+        old.ledger_net_value = Decimal("1200.00")
+        old.net_position = Decimal("1200.00")
+        old.save(update_fields=["ledger_net_value", "net_position"])
+        old.entries.filter(category=FinancialSnapshotEntry.LEDGER, source_id=self.liability.id).update(
+            net_contribution=Decimal("200.00")
+        )
+
+        current = capture_financial_snapshot(
+            user=self.user, name="Corrected formula",
+            ledger_accounts=[self.asset, self.liability, self.proxy],
+        )
+
+        self.assertEqual(current.ledger_net_value, Decimal("800.00"))
+        self.assertEqual(current.net_position, Decimal("800.00"))
+        self.assertEqual(current.ledger_difference, Decimal("-400.00"))
+        self.assertEqual(current.net_difference, Decimal("-400.00"))
+        self.assertEqual(
+            current.entries.get(category=FinancialSnapshotEntry.LEDGER, source_id=self.liability.id).net_contribution,
+            Decimal("-200.00"),
+        )
+        old.refresh_from_db()
+        self.assertEqual(old.ledger_net_value, Decimal("1200.00"))
+        self.assertEqual(old.entries.get(category=FinancialSnapshotEntry.LEDGER, source_id=self.liability.id).net_contribution, Decimal("200.00"))
+        self.client.force_login(self.user)
+        self.assertContains(
+            self.client.get(reverse("snapshot_detail", args=(current.id,))),
+            "comparisons may include a one-time difference",
+        )
 
     def test_snapshot_export_uses_frozen_rows(self):
         snapshot = capture_financial_snapshot(
