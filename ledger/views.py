@@ -1,10 +1,9 @@
 import csv
-import secrets
 from decimal import Decimal
 from itertools import zip_longest
 
 from django.contrib import messages
-from django.contrib.auth import get_user_model, login
+from django.contrib.auth import login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.views import PasswordChangeView
@@ -20,11 +19,12 @@ from django.utils.text import slugify
 from django.views.decorators.http import require_POST
 
 from .backups import create_account_backup, restore_account_backup
+from .api_keys import create_api_key
 from .forms import (
     AccountForm,
     AccountBackupRestoreForm,
+    ApiKeyForm,
     AttachmentForm,
-    ConnectionRequestForm,
     FinancialSnapshotForm,
     FinancialSnapshotJustificationForm,
     FinancialSnapshotTemplateForm,
@@ -67,17 +67,13 @@ from .models import (
     TransactionAttachment,
     TransactionBreakdown,
     Transfer,
-    UserConnection,
+    UserApiKey,
 )
 from .services import (
     add_attachment,
-    block_user,
-    cancel_foreign_transfer,
     capture_financial_snapshot,
-    create_foreign_transfer,
     create_transaction,
     create_transfer,
-    decide_connection,
     delete_project_entry,
     create_project_entry,
     ensure_user_setup,
@@ -89,11 +85,8 @@ from .services import (
     delete_investment_balance_adjustment,
     update_investment_balance_adjustment,
     update_investment_payout,
-    respond_to_foreign_transfer,
     reverse_project_entry,
     safe_response_content_type,
-    send_connection_request,
-    unblock_user,
     update_transaction,
     update_local_transfer,
 )
@@ -117,16 +110,6 @@ def signup(request):
 def dashboard(request):
     preference = ensure_user_setup(request.user)
     recent = filtered_transactions(request.user, {})[:12]
-    connection_request_count = UserConnection.objects.filter(
-        status=UserConnection.PENDING
-    ).filter(models.Q(user_a=request.user) | models.Q(user_b=request.user)).exclude(
-        requested_by=request.user
-    ).count()
-    transfer_request_count = Transfer.objects.filter(
-        is_foreign=True,
-        status=Transfer.PENDING,
-        destination_account__user=request.user,
-    ).count()
     return render(
         request,
         "ledger/dashboard.html",
@@ -134,8 +117,6 @@ def dashboard(request):
             "summary": ledger_summary(request.user),
             "recent": recent,
             "preference": preference,
-            "connection_request_count": connection_request_count,
-            "transfer_request_count": transfer_request_count,
         },
     )
 
@@ -751,7 +732,7 @@ def account_export(request, account_id):
             entry = row["entry"]
             yield (
                 timezone.localtime(entry.occurred_at).isoformat(timespec="seconds"),
-                csv_text(entry.transfer.public_id if entry.transfer_id and not entry.transfer.is_foreign else entry.public_id),
+                csv_text(entry.transfer.public_id if entry.transfer_id else entry.public_id),
                 csv_text(row["description"]),
                 row["amount"],
             )
@@ -893,7 +874,6 @@ def transaction_list(request):
         {
             "filters": filters,
             "transactions": transactions,
-            "active_scope": filter_values.get("scope") or "all",
             "preference": preference,
         },
     )
@@ -913,19 +893,10 @@ def transaction_create(request):
 @login_required
 def transfer_create(request):
     ensure_user_setup(request.user)
-    initial = {"idempotency_token": secrets.token_hex(24)}
-    form = TransferForm(request.POST or None, user=request.user, initial=initial)
+    form = TransferForm(request.POST or None, user=request.user)
     if request.method == "POST" and form.is_valid():
-        values = form.cleaned_data.copy()
         try:
-            if values.pop("foreign_transaction"):
-                values["destination_account"] = values.pop("foreign_destination")
-                create_foreign_transfer(user=request.user, **values)
-                messages.success(request, "Foreign transfer request sent.")
-                return redirect("transfer_requests")
-            values.pop("foreign_destination")
-            values.pop("idempotency_token")
-            transfer = create_transfer(user=request.user, **values)
+            transfer = create_transfer(user=request.user, **form.cleaned_data)
         except ValidationError as error:
             form.add_error(None, error)
         else:
@@ -940,133 +911,6 @@ def transfer_create(request):
 
 
 @login_required
-def connections(request):
-    connection_form = ConnectionRequestForm(request.POST or None)
-    if request.method == "POST" and connection_form.is_valid():
-        try:
-            send_connection_request(
-                requester=request.user,
-                username=connection_form.cleaned_data["username"],
-            )
-        except ValidationError as error:
-            connection_form.add_error("username", error)
-        else:
-            messages.success(request, "Connection request sent.")
-            return redirect("connections")
-    all_connections = UserConnection.objects.filter(
-        models.Q(user_a=request.user) | models.Q(user_b=request.user)
-    ).select_related("user_a", "user_b", "requested_by", "blocked_by").order_by("-updated_at")
-    return render(
-        request,
-        "ledger/connections.html",
-        {"connections": all_connections, "form": connection_form},
-    )
-
-
-@login_required
-@require_POST
-def connection_decide(request, connection_id):
-    connection = get_object_or_404(
-        UserConnection.objects.filter(models.Q(user_a=request.user) | models.Q(user_b=request.user)),
-        id=connection_id,
-    )
-    try:
-        decide_connection(
-            connection=connection,
-            user=request.user,
-            accept=request.POST.get("decision") == "accept",
-        )
-    except ValidationError as error:
-        messages.error(request, "; ".join(error.messages))
-    else:
-        messages.success(request, "Connection request updated.")
-    return redirect("connections")
-
-
-@login_required
-@require_POST
-def connection_block(request, user_id):
-    other_user = get_object_or_404(get_user_model(), id=user_id)
-    try:
-        block_user(user=request.user, other_user=other_user)
-    except ValidationError as error:
-        messages.error(request, "; ".join(error.messages))
-    else:
-        messages.success(request, "User blocked.")
-    return redirect("connections")
-
-
-@login_required
-@require_POST
-def connection_unblock(request, connection_id):
-    connection = get_object_or_404(
-        UserConnection.objects.filter(models.Q(user_a=request.user) | models.Q(user_b=request.user)),
-        id=connection_id,
-    )
-    try:
-        unblock_user(connection=connection, user=request.user)
-    except ValidationError as error:
-        messages.error(request, "; ".join(error.messages))
-    else:
-        messages.success(request, "User unblocked.")
-    return redirect("connections")
-
-
-@login_required
-def transfer_requests(request):
-    incoming = Transfer.objects.filter(
-        is_foreign=True,
-        destination_account__user=request.user,
-    ).select_related("user", "source_account", "destination_account").order_by("-occurred_at")
-    outgoing = Transfer.objects.filter(
-        is_foreign=True,
-        user=request.user,
-    ).select_related("destination_account__user", "source_account").order_by("-occurred_at")
-    return render(
-        request,
-        "ledger/transfer_requests.html",
-        {"incoming": incoming, "outgoing": outgoing},
-    )
-
-
-@login_required
-@require_POST
-def transfer_request_decide(request, transfer_id):
-    transfer = get_object_or_404(
-        Transfer,
-        id=transfer_id,
-        is_foreign=True,
-        destination_account__user=request.user,
-    )
-    try:
-        respond_to_foreign_transfer(
-            transfer=transfer,
-            user=request.user,
-            accept=request.POST.get("decision") == "accept",
-        )
-    except ValidationError as error:
-        messages.error(request, "; ".join(error.messages))
-    else:
-        messages.success(request, "Transfer request updated.")
-    return redirect("transfer_requests")
-
-
-@login_required
-@require_POST
-def transfer_request_cancel(request, transfer_id):
-    transfer = get_object_or_404(
-        Transfer, id=transfer_id, is_foreign=True, user=request.user
-    )
-    try:
-        cancel_foreign_transfer(transfer=transfer, user=request.user)
-    except ValidationError as error:
-        messages.error(request, "; ".join(error.messages))
-    else:
-        messages.success(request, "Transfer request cancelled.")
-    return redirect("transfer_requests")
-
-
-@login_required
 def transaction_edit(request, entry_id):
     entry = get_object_or_404(Transaction, id=entry_id, user=request.user)
     if entry.closing_boundary:
@@ -1074,8 +918,8 @@ def transaction_edit(request, entry_id):
         return redirect("transaction_detail", entry_id=entry.id)
     if entry.transfer_id:
         transfer = entry.transfer
-        if transfer.is_foreign or transfer.user_id != request.user.id:
-            messages.error(request, "Inter-user transfers cannot be edited.")
+        if transfer.user_id != request.user.id:
+            messages.error(request, "This transfer cannot be edited.")
             return redirect("transaction_detail", entry_id=entry.id)
         initial = {
             "source_account": transfer.source_account,
@@ -1311,9 +1155,6 @@ def transaction_delete(request, entry_id):
     entry = get_object_or_404(Transaction, id=entry_id, user=request.user)
     if entry.closing_boundary:
         messages.error(request, "Year-end closing transactions cannot be deleted.")
-        return redirect("transaction_detail", entry_id=entry.id)
-    if entry.transfer_id and entry.transfer.is_foreign:
-        messages.error(request, "Accepted foreign transfers cannot be deleted.")
         return redirect("transaction_detail", entry_id=entry.id)
     if ProjectFunding.objects.filter(source_transaction=entry).exists():
         messages.error(request, "Project funding transactions cannot be deleted independently.")
@@ -1656,10 +1497,9 @@ def transactions_export(request):
     writer = csv.writer(response)
     writer.writerow((
         "Transaction ID", "Date and time", "Type", "Amount", "Fee", "Narration",
-        "Label", "Account", "Account number", "Owner", "Group", "Counterparty user", "Counterparty account", "Transfer ID",
+        "Label", "Account", "Account number", "Owner", "Group", "Counterparty account", "Transfer ID",
     ))
     for entry in rows:
-        counterparty_user = ""
         counterparty_account = ""
         if entry.transfer:
             counterparty = (
@@ -1667,22 +1507,19 @@ def transactions_export(request):
                 if entry.account_id == entry.transfer.source_account_id
                 else entry.transfer.source_account
             )
-            if entry.transfer.is_foreign:
-                counterparty_user = counterparty.user.username
             counterparty_account = f"{counterparty.account_code} - {counterparty.name}"
         writer.writerow((
-            entry.transfer.public_id if entry.transfer_id and not entry.transfer.is_foreign else entry.public_id,
+            entry.transfer.public_id if entry.transfer_id else entry.public_id,
             timezone.localtime(entry.occurred_at).isoformat(timespec="seconds"),
-            "Year-end closing" if entry.closing_boundary else (("Inter-user transfer" if entry.transfer.is_foreign else "Local transfer") if entry.transfer else entry.display_kind),
+            "Year-end closing" if entry.closing_boundary else ("Local transfer" if entry.transfer else entry.display_kind),
             entry.amount,
-            entry.transfer.fee if entry.transfer_id and not entry.transfer.is_foreign else entry.fee,
+            entry.transfer.fee if entry.transfer_id else entry.fee,
             entry.narration,
             entry.label,
             entry.account.name,
             entry.account.account_code,
             entry.account.owner.name if entry.account.owner else "",
             entry.account.group.name if entry.account.group else "",
-            counterparty_user,
             counterparty_account,
             entry.transfer.public_id if entry.transfer_id else "",
         ))
@@ -1772,11 +1609,57 @@ def preferences(request):
         messages.success(request, "Settings saved.")
         return redirect("preferences")
     restore_form = AccountBackupRestoreForm(user=request.user)
+    api_key_form = ApiKeyForm(user=request.user)
+    plaintext_api_key = request.session.pop("new_api_key", "")
     return render(
         request,
         "ledger/settings.html",
-        {"form": form, "restore_form": restore_form},
+        {
+            "form": form,
+            "restore_form": restore_form,
+            "api_key_form": api_key_form,
+            "api_keys": UserApiKey.objects.filter(user=request.user),
+            "plaintext_api_key": plaintext_api_key,
+        },
     )
+
+
+@login_required
+@require_POST
+def api_key_create(request):
+    form = ApiKeyForm(request.POST, user=request.user)
+    if not form.is_valid():
+        for errors in form.errors.values():
+            for error in errors:
+                messages.error(request, error)
+        return redirect("preferences")
+    active_count = UserApiKey.objects.filter(
+        user=request.user, revoked_at__isnull=True, expires_at__gt=timezone.now()
+    ).count()
+    if active_count >= 20:
+        messages.error(request, "Revoke an existing active API key before creating another.")
+        return redirect("preferences")
+    token = create_api_key(
+        user=request.user,
+        name=form.cleaned_data["name"],
+        expires_at=form.cleaned_data["expires_at"],
+    )
+    request.session["new_api_key"] = token
+    messages.success(request, "API key created. Copy it now; it will not be shown again.")
+    return redirect("preferences")
+
+
+@login_required
+@require_POST
+def api_key_revoke(request, key_id):
+    key = get_object_or_404(UserApiKey, id=key_id, user=request.user)
+    if key.revoked_at is None:
+        key.revoked_at = timezone.now()
+        key.save(update_fields=("revoked_at",))
+        messages.success(request, f"API key '{key.name}' revoked.")
+    else:
+        messages.info(request, f"API key '{key.name}' is already revoked.")
+    return redirect("preferences")
 
 
 @login_required

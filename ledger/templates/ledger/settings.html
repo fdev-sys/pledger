@@ -6,13 +6,40 @@
   <form method="post">{% csrf_token %}{{ form.as_p }}<button type="submit">Save settings</button></form>
 </section>
 <section class="box form-box">
+  <h2>API keys</h2>
+  <p class="muted">Use a key as <code>Authorization: Bearer &lt;key&gt;</code>. The full key is shown only once.</p>
+  {% if plaintext_api_key %}
+    <div class="message success"><strong>New API key</strong><br><code>{{ plaintext_api_key }}</code></div>
+  {% endif %}
+  <form method="post" action="{% url 'api_key_create' %}">
+    {% csrf_token %}
+    {{ api_key_form.as_p }}
+    <button type="submit">Create API key</button>
+  </form>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Name</th><th>Prefix</th><th>Expires</th><th>Last used</th><th>Status</th><th>Actions</th></tr></thead>
+    <tbody>
+      {% for key in api_keys %}
+      <tr>
+        <td>{{ key.name }}</td>
+        <td><code>{{ key.prefix }}…</code></td>
+        <td>{{ key.expires_at|date:"Y-m-d H:i" }}</td>
+        <td>{{ key.last_used_at|date:"Y-m-d H:i"|default:"Never" }}</td>
+        <td>{% if key.revoked_at %}Revoked{% elif key.is_active %}Active{% else %}Expired{% endif %}</td>
+        <td>{% if not key.revoked_at %}<form class="inline-form" method="post" action="{% url 'api_key_revoke' key.id %}">{% csrf_token %}<button class="link-button danger" type="submit">Revoke</button></form>{% else %}-{% endif %}</td>
+      </tr>
+      {% empty %}<tr><td colspan="6">No API keys created.</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+</section>
+<section class="box form-box">
   <h2>Account backup</h2>
   <p class="muted">Download all Pledger data associated with this account as one portable archive.</p>
   <a class="button secondary" href="{% url 'account_backup_download' %}">Download backup</a>
 </section>
 <section class="box form-box">
   <h2>Restore account</h2>
-  <p class="muted"><strong>Warning:</strong> restore validates and atomically replaces the current account data, including accounts, transactions, attachments, projects, investments, snapshots, preferences, connections and related transfer records. This action cannot be undone.</p>
+  <p class="muted"><strong>Warning:</strong> restore validates and atomically replaces the current account data, including accounts, transactions, attachments, projects, investments, snapshots, preferences and transfer records. This action cannot be undone. A backup from another Pledger account can be restored here; your current username and password will remain unchanged.</p>
   <form method="post" action="{% url 'account_backup_restore' %}" enctype="multipart/form-data">
     {% csrf_token %}
     {{ restore_form.as_p }}

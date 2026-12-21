@@ -77,7 +77,6 @@ class Account(models.Model):
     group = models.ForeignKey(AccountGroup, null=True, blank=True, on_delete=models.PROTECT)
     active = models.BooleanField(default=True)
     protected = models.BooleanField(default=False)
-    is_public = models.BooleanField(default=False)
     annual_reset = models.BooleanField(
         default=False, verbose_name="Reset balance at financial year-end"
     )
@@ -152,82 +151,7 @@ class Account(models.Model):
         return f"{self.account_code} - {self.name}"
 
 
-class UserConnection(models.Model):
-    PENDING = "pending"
-    ACCEPTED = "accepted"
-    REJECTED = "rejected"
-    BLOCKED = "blocked"
-    STATUSES = (
-        (PENDING, "Pending"),
-        (ACCEPTED, "Accepted"),
-        (REJECTED, "Rejected"),
-        (BLOCKED, "Blocked"),
-    )
-
-    user_a = models.ForeignKey(
-        settings.AUTH_USER_MODEL, related_name="connections_as_a", on_delete=models.CASCADE
-    )
-    user_b = models.ForeignKey(
-        settings.AUTH_USER_MODEL, related_name="connections_as_b", on_delete=models.CASCADE
-    )
-    requested_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, related_name="sent_connection_requests", on_delete=models.CASCADE
-    )
-    blocked_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        related_name="blocks_created",
-        null=True,
-        blank=True,
-        on_delete=models.SET_NULL,
-    )
-    status = models.CharField(max_length=12, choices=STATUSES, default=PENDING)
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
-
-    class Meta:
-        constraints = [
-            models.UniqueConstraint(
-                fields=("user_a", "user_b"), name="unique_user_connection_pair"
-            ),
-            models.CheckConstraint(
-                condition=~models.Q(user_a=models.F("user_b")),
-                name="prevent_connection_to_self",
-            ),
-        ]
-
-    @classmethod
-    def between(cls, first_user, second_user):
-        first_id, second_id = sorted((first_user.pk, second_user.pk))
-        return cls.objects.filter(user_a_id=first_id, user_b_id=second_id).first()
-
-    @classmethod
-    def are_connected(cls, first_user, second_user):
-        connection = cls.between(first_user, second_user)
-        return bool(connection and connection.status == cls.ACCEPTED)
-
-    def other_user(self, user):
-        return self.user_b if self.user_a_id == user.id else self.user_a
-
-    def save(self, *args, **kwargs):
-        if self.user_a_id > self.user_b_id:
-            self.user_a_id, self.user_b_id = self.user_b_id, self.user_a_id
-        super().save(*args, **kwargs)
-
-    def __str__(self):
-        return f"{self.user_a.username} / {self.user_b.username}: {self.status}"
-
-
 class Transfer(models.Model):
-    PENDING = "pending"
-    ACCEPTED = "accepted"
-    REJECTED = "rejected"
-    CANCELLED = "cancelled"
-    STATUSES = (
-        (PENDING, "Pending"),
-        (ACCEPTED, "Accepted"),
-        (REJECTED, "Rejected"),
-        (CANCELLED, "Cancelled"),
-    )
     LABEL_CHOICES = (
         ("general", "General"),
         ("expense", "Expense"),
@@ -248,20 +172,8 @@ class Transfer(models.Model):
     destination_account = models.ForeignKey(
         Account, related_name="incoming_transfers", on_delete=models.PROTECT
     )
-    status = models.CharField(max_length=12, choices=STATUSES, default=ACCEPTED)
-    is_foreign = models.BooleanField(default=False)
-    idempotency_token = models.CharField(max_length=64, blank=True, db_index=True)
-    responded_at = models.DateTimeField(null=True, blank=True)
-
     class Meta:
         ordering = ("-occurred_at", "-id")
-        constraints = [
-            models.UniqueConstraint(
-                fields=("user", "idempotency_token"),
-                condition=~models.Q(idempotency_token=""),
-                name="unique_transfer_request_token_per_user",
-            )
-        ]
 
     def clean(self):
         super().clean()
@@ -273,22 +185,11 @@ class Transfer(models.Model):
             raise ValidationError("Transfer amount must be greater than zero.")
         if self.fee < 0:
             raise ValidationError("Transfer fee cannot be negative.")
-        if not self.is_foreign and (
+        if (
             self.source_account.user_id != self.user_id
             or self.destination_account.user_id != self.user_id
         ):
             raise ValidationError("Both accounts must belong to the same user.")
-        if self.is_foreign:
-            if self.source_account.user_id != self.user_id:
-                raise ValidationError("The source account must belong to the requesting user.")
-            if self.source_account.user_id == self.destination_account.user_id:
-                raise ValidationError("Foreign transfers require accounts from different users.")
-            if not self.destination_account.is_public:
-                raise ValidationError("The destination account is no longer public.")
-
-    @property
-    def recipient_user_id(self):
-        return self.destination_account.user_id if self.is_foreign else None
 
     def __str__(self):
         return f"{self.public_id}: {self.narration}"
@@ -944,3 +845,33 @@ class UserPreference(models.Model):
                 errors["year_end_timezone"] = "Enter a valid IANA timezone."
         if errors:
             raise ValidationError(errors)
+
+
+class UserApiKey(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, related_name="api_keys", on_delete=models.CASCADE
+    )
+    name = models.CharField(max_length=100)
+    prefix = models.CharField(max_length=16, db_index=True)
+    key_hash = models.CharField(max_length=64, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    last_used_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("user", "name"), name="unique_api_key_name_per_user"
+            )
+        ]
+
+    @property
+    def is_active(self):
+        from django.utils import timezone
+
+        return self.revoked_at is None and self.expires_at > timezone.now()
+
+    def __str__(self):
+        return f"{self.name} ({self.prefix})"

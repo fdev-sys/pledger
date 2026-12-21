@@ -6,6 +6,7 @@ import sqlite3
 import tempfile
 import zipfile
 import base64
+from datetime import timedelta
 from contextlib import closing
 from datetime import datetime, timezone as datetime_timezone
 from decimal import Decimal
@@ -45,19 +46,16 @@ from .models import (
     TransactionAttachment,
     TransactionBreakdown,
     Transfer,
-    UserConnection,
+    UserApiKey,
     UserPreference,
 )
 from .backups import create_account_backup, restore_account_backup
 from .services import (
     add_attachment,
-    block_user,
-    create_foreign_transfer,
     create_project_entry,
     delete_project_entry,
     create_transaction,
     create_transfer,
-    decide_connection,
     ensure_user_setup,
     filtered_transactions,
     fund_project,
@@ -66,13 +64,11 @@ from .services import (
     record_investment_balance_adjustment,
     record_investment_payout,
     reverse_project_entry,
-    public_accounts_for_connections,
-    respond_to_foreign_transfer,
     safe_attachment_name,
     safe_response_content_type,
-    send_connection_request,
 )
 from .year_end import process_due_year_ends
+from .api_keys import create_api_key
 
 
 class LedgerServiceTests(TestCase):
@@ -940,7 +936,7 @@ class TransactionEditingTests(TestCase):
         self.assertContains(response, "Cash Account")
         self.assertContains(response, "Personal")
         self.assertContains(response, "Entity")
-        self.assertContains(response, "Private")
+        self.assertNotContains(response, "Visibility")
 
     def test_regular_transaction_edit_is_visible_and_updates_balance(self):
         entry = create_transaction(
@@ -1774,238 +1770,6 @@ class InvestmentLedgerTests(TestCase):
         )
 
 
-class ConnectionTransferTests(TestCase):
-    def setUp(self):
-        self.alice = get_user_model().objects.create_user("alice", password="password")
-        self.bob = get_user_model().objects.create_user("bob", password="password")
-        ensure_user_setup(self.alice)
-        ensure_user_setup(self.bob)
-        self.alice_cash = Account.objects.get(user=self.alice, account_code="CASH")
-        self.bob_cash = Account.objects.get(user=self.bob, account_code="CASH")
-        self.bob_cash.name = "Bob Public Reserve"
-        self.bob_cash.is_public = True
-        self.bob_cash.save(update_fields=("name", "is_public"))
-
-    def connect(self):
-        connection = send_connection_request(requester=self.alice, username="bob")
-        decide_connection(connection=connection, user=self.bob, accept=True)
-        return connection
-
-    def test_foreign_transfer_preserves_requested_time_for_both_users(self):
-        self.connect()
-        preference = ensure_user_setup(self.alice)
-        preference.year_end_timezone = "Asia/Karachi"
-        preference.save()
-        self.client.force_login(self.alice)
-        response = self.client.post(reverse("transfer_create"), {
-            "foreign_transaction": "on", "source_account": self.alice_cash.id,
-            "foreign_destination": self.bob_cash.id, "amount": "10", "fee": "1",
-            "label": "general", "narration": "Dated foreign transfer",
-            "occurred_at": "2020-05-05T00:30", "idempotency_token": "dated-request",
-        })
-        self.assertRedirects(response, reverse("transfer_requests"))
-        transfer = Transfer.objects.get(idempotency_token="dated-request")
-        expected = datetime(2020, 5, 4, 19, 30, tzinfo=datetime_timezone.utc)
-        self.assertEqual(transfer.occurred_at, expected)
-        respond_to_foreign_transfer(transfer=transfer, user=self.bob, accept=True)
-        self.assertEqual(set(transfer.transactions.values_list("occurred_at", flat=True)), {expected})
-        self.client.force_login(self.bob)
-        self.assertContains(self.client.get(reverse("transaction_list")), "2020-05-04 19:30")
-
-    def test_accepted_foreign_transfers_are_not_editable(self):
-        self.connect()
-        transfer = create_foreign_transfer(
-            user=self.alice, source_account=self.alice_cash,
-            destination_account=self.bob_cash, amount=10, narration="Foreign",
-        )
-        respond_to_foreign_transfer(transfer=transfer, user=self.bob, accept=True)
-        for user in (self.alice, self.bob):
-            with self.subTest(user=user):
-                entry = transfer.transactions.get(user=user)
-                self.client.force_login(user)
-                edit_url = reverse("transaction_edit", args=(entry.id,))
-                self.assertNotContains(self.client.get(reverse("transaction_list")), edit_url)
-                self.assertNotContains(self.client.get(reverse("transaction_detail", args=(entry.id,))), edit_url)
-                response = self.client.post(edit_url, {"amount": "999"})
-                self.assertRedirects(response, reverse("transaction_detail", args=(entry.id,)))
-        transfer.refresh_from_db()
-        self.assertEqual(transfer.amount, Decimal("10"))
-
-    def test_public_accounts_are_visible_only_after_connection_acceptance(self):
-        self.assertNotIn(self.bob_cash, public_accounts_for_connections(self.alice))
-        connection = send_connection_request(requester=self.alice, username="bob")
-        self.assertNotIn(self.bob_cash, public_accounts_for_connections(self.alice))
-        decide_connection(connection=connection, user=self.bob, accept=True)
-        self.assertIn(self.bob_cash, public_accounts_for_connections(self.alice))
-
-    def test_blocking_removes_visibility_and_cancels_pending_transfers(self):
-        self.connect()
-        transfer = create_foreign_transfer(
-            user=self.alice,
-            source_account=self.alice_cash,
-            destination_account=self.bob_cash,
-            amount=Decimal("25.00"),
-            narration="Pending payment",
-            idempotency_token="request-1",
-        )
-
-        block_user(user=self.bob, other_user=self.alice)
-        transfer.refresh_from_db()
-
-        self.assertEqual(transfer.status, Transfer.CANCELLED)
-        self.assertNotIn(self.bob_cash, public_accounts_for_connections(self.alice))
-        self.assertFalse(Transaction.objects.filter(transfer=transfer).exists())
-
-    def test_foreign_transfer_is_pending_until_atomic_acceptance(self):
-        self.connect()
-        transfer = create_foreign_transfer(
-            user=self.alice,
-            source_account=self.alice_cash,
-            destination_account=self.bob_cash,
-            amount=Decimal("40.00"),
-            fee=Decimal("1.00"),
-            narration="Shared payment",
-            idempotency_token="request-2",
-        )
-
-        self.assertEqual(transfer.status, Transfer.PENDING)
-        self.assertEqual(Transaction.objects.filter(transfer=transfer).count(), 0)
-        self.assertEqual(self.alice_cash.current_balance, Decimal("0.00"))
-        self.assertEqual(self.bob_cash.current_balance, Decimal("0.00"))
-
-        respond_to_foreign_transfer(transfer=transfer, user=self.bob, accept=True)
-        transfer.refresh_from_db()
-        entries = Transaction.objects.filter(transfer=transfer)
-
-        self.assertEqual(transfer.status, Transfer.ACCEPTED)
-        self.assertEqual(entries.count(), 2)
-        self.assertEqual(entries.get(kind=Transaction.WITHDRAWAL).user, self.alice)
-        self.assertEqual(entries.get(kind=Transaction.DEPOSIT).user, self.bob)
-        self.assertEqual(self.alice_cash.current_balance, Decimal("-41.00"))
-        self.assertEqual(self.bob_cash.current_balance, Decimal("40.00"))
-
-        with self.assertRaises(ValidationError):
-            respond_to_foreign_transfer(transfer=transfer, user=self.bob, accept=True)
-
-    def test_transaction_scopes_segregate_local_and_inter_user_entries(self):
-        self.connect()
-        local = create_transaction(
-            user=self.alice,
-            kind=Transaction.DEPOSIT,
-            account=self.alice_cash,
-            amount=Decimal("5.00"),
-            narration="Local income",
-        )
-        transfer = create_foreign_transfer(
-            user=self.alice,
-            source_account=self.alice_cash,
-            destination_account=self.bob_cash,
-            amount=Decimal("7.00"),
-            narration="Connected payment",
-        )
-        respond_to_foreign_transfer(transfer=transfer, user=self.bob, accept=True)
-
-        all_ids = set(filtered_transactions(self.alice, {}).values_list("id", flat=True))
-        local_ids = set(
-            filtered_transactions(self.alice, {"scope": "local"}).values_list("id", flat=True)
-        )
-        inter_ids = set(
-            filtered_transactions(self.alice, {"scope": "inter_user"}).values_list("id", flat=True)
-        )
-
-        self.assertIn(local.id, all_ids)
-        self.assertIn(local.id, local_ids)
-        self.assertNotIn(local.id, inter_ids)
-        self.assertEqual(len(inter_ids), 1)
-        self.assertTrue(transfer.transactions.filter(id__in=inter_ids).exists())
-
-        self.client.force_login(self.alice)
-        response = self.client.get(reverse("transactions_export"), {"scope": "inter_user"})
-        self.assertContains(response, "Inter-user transfer")
-        self.assertContains(response, "bob")
-        self.assertContains(response, "Bob Public Reserve")
-        self.assertNotContains(response, "Local income")
-        self.assertEqual(
-            filtered_transactions(self.alice, {"scope": "inter_user", "search": "bob"}).count(),
-            1,
-        )
-
-    def test_foreign_transfer_rejection_creates_no_entries(self):
-        self.connect()
-        transfer = create_foreign_transfer(
-            user=self.alice,
-            source_account=self.alice_cash,
-            destination_account=self.bob_cash,
-            amount=Decimal("10.00"),
-            narration="Rejected payment",
-        )
-        respond_to_foreign_transfer(transfer=transfer, user=self.bob, accept=False)
-        transfer.refresh_from_db()
-
-        self.assertEqual(transfer.status, Transfer.REJECTED)
-        self.assertFalse(Transaction.objects.filter(transfer=transfer).exists())
-
-    def test_connection_request_requires_exact_username_and_cannot_duplicate(self):
-        with self.assertRaises(ValidationError):
-            send_connection_request(requester=self.alice, username="bo")
-        first = send_connection_request(requester=self.alice, username="bob")
-        with self.assertRaises(ValidationError):
-            send_connection_request(requester=self.bob, username="alice")
-        self.assertEqual(UserConnection.between(self.alice, self.bob).id, first.id)
-
-    def test_transfer_page_only_lists_public_accounts_from_connections(self):
-        self.client.force_login(self.alice)
-        response = self.client.get(reverse("transfer_create"))
-        self.assertContains(response, 'id="id_foreign_transaction"')
-        self.assertNotContains(response, self.bob_cash.name)
-
-        self.connect()
-        response = self.client.get(reverse("transfer_create"))
-        self.assertContains(response, "bob / CASH - Bob Public Reserve")
-        self.assertContains(response, 'name="idempotency_token"')
-
-    def test_foreign_transfer_form_creates_pending_request(self):
-        self.connect()
-        self.client.force_login(self.alice)
-        response = self.client.post(
-            reverse("transfer_create"),
-            {
-                "foreign_transaction": "on",
-                "source_account": self.alice_cash.id,
-                "foreign_destination": self.bob_cash.id,
-                "amount": "12.50",
-                "fee": "0.00",
-                "label": "general",
-                "narration": "Browser request",
-                "idempotency_token": "browser-request-1",
-            },
-        )
-        self.assertRedirects(response, reverse("transfer_requests"))
-        transfer = Transfer.objects.get(
-            user=self.alice, idempotency_token="browser-request-1"
-        )
-        self.assertEqual(transfer.status, Transfer.PENDING)
-        self.assertFalse(Transaction.objects.filter(transfer=transfer).exists())
-
-    def test_only_recipient_can_decide_foreign_transfer(self):
-        self.connect()
-        transfer = create_foreign_transfer(
-            user=self.alice,
-            source_account=self.alice_cash,
-            destination_account=self.bob_cash,
-            amount=Decimal("8.00"),
-            narration="Permission check",
-        )
-        self.client.force_login(self.alice)
-        response = self.client.post(
-            reverse("transfer_request_decide", args=(transfer.id,)),
-            {"decision": "accept"},
-        )
-        self.assertEqual(response.status_code, 404)
-        transfer.refresh_from_db()
-        self.assertEqual(transfer.status, Transfer.PENDING)
-
-
 class FinancialSnapshotTests(TestCase):
     def setUp(self):
         self.user = get_user_model().objects.create_user("snapshot-user", password="password")
@@ -2616,50 +2380,6 @@ class AccountBackupTests(TestCase):
         self.assertEqual(bytes(attachment.file_data), b"proof")
         self.assertTrue(UserPreference.objects.get(user=self.user).dark_theme)
 
-    def test_restore_recreates_both_sides_of_foreign_transfer(self):
-        other = get_user_model().objects.create_user(
-            "backup-other", password="other-password"
-        )
-        ensure_user_setup(other)
-        connection = UserConnection.objects.create(
-            user_a=self.user,
-            user_b=other,
-            requested_by=other,
-            status=UserConnection.ACCEPTED,
-        )
-        destination = Account.objects.get(user=other, account_code="CASH")
-        destination.is_public = True
-        destination.save()
-        transfer = create_foreign_transfer(
-            user=self.user,
-            source_account=self.cash,
-            destination_account=destination,
-            amount=Decimal("15.00"),
-            narration="Shared transfer",
-        )
-        respond_to_foreign_transfer(transfer=transfer, user=other, accept=True)
-        archive = create_account_backup(self.user)
-
-        transfer_public_id = transfer.public_id
-        Transfer.objects.get(pk=transfer.pk).delete()
-        self.assertFalse(
-            Transaction.objects.filter(transfer__public_id=transfer_public_id).exists()
-        )
-        destination.is_public = False
-        destination.save(update_fields=["is_public"])
-
-        restore_account_backup(user=self.user, uploaded_file=self.upload(archive))
-
-        restored = Transfer.objects.get(public_id=transfer_public_id)
-        self.assertEqual(restored.status, Transfer.ACCEPTED)
-        self.assertEqual(restored.transactions.count(), 2)
-        self.assertTrue(
-            UserConnection.objects.filter(pk=connection.pk).exists()
-            or UserConnection.objects.filter(user_a=self.user, user_b=other).exists()
-        )
-        self.assertTrue(Transaction.objects.filter(user=other, transfer=restored).exists())
-        self.assertTrue(Account.objects.filter(user=other, account_code="CASH").exists())
-
     def test_invalid_backup_does_not_wipe_current_data(self):
         current_count = Transaction.objects.filter(user=self.user).count()
         with self.assertRaises(ValidationError):
@@ -2691,6 +2411,48 @@ class AccountBackupTests(TestCase):
             )
         self.assertTrue(Account.objects.filter(user=self.user, account_code="CASH").exists())
 
+    def test_backup_can_restore_into_new_account_without_changing_password(self):
+        archive = create_account_backup(self.user)
+        target = get_user_model().objects.create_user(
+            "new-backup-user", password="new-account-password", first_name="Target"
+        )
+        ensure_user_setup(target)
+        target_cash = Account.objects.get(user=target, account_code="CASH")
+        target_cash.opening_deposit = Decimal("700.00")
+        target_cash.save()
+        Account.objects.create(
+            user=target, account_code="TARGET-ONLY", name="Old target account"
+        )
+
+        restore_account_backup(
+            user=target, uploaded_file=self.upload(archive)
+        )
+
+        target.refresh_from_db()
+        self.assertEqual(target.username, "new-backup-user")
+        self.assertEqual(target.first_name, "Before")
+        self.assertTrue(target.check_password("new-account-password"))
+        restored_cash = Account.objects.get(user=target, account_code="CASH")
+        self.assertEqual(restored_cash.opening_deposit, Decimal("250.00"))
+        self.assertFalse(
+            Account.objects.filter(user=target, account_code="TARGET-ONLY").exists()
+        )
+        restored_entry = Transaction.objects.get(
+            user=target, narration="Backed-up receipt"
+        )
+        self.assertNotEqual(restored_entry.public_id, self.entry.public_id)
+        self.assertTrue(Transaction.objects.filter(
+            user=self.user, public_id=self.entry.public_id
+        ).exists())
+        restored_attachment = TransactionAttachment.objects.get(user=target)
+        self.assertEqual(
+            restored_attachment.transaction_key, restored_entry.public_id
+        )
+        self.assertNotEqual(
+            restored_attachment.stored_name,
+            TransactionAttachment.objects.get(user=self.user).stored_name,
+        )
+
     def test_web_restore_requires_current_password(self):
         archive = create_account_backup(self.user)
         self.client.force_login(self.user)
@@ -2702,7 +2464,9 @@ class AccountBackupTests(TestCase):
                 "confirm_replace": "on",
             },
         )
-        self.assertRedirects(response, reverse("preferences"))
+        self.assertRedirects(
+            response, reverse("preferences"), fetch_redirect_response=False
+        )
         self.cash = Account.objects.get(user=self.user, account_code="CASH")
         self.assertEqual(self.cash.opening_deposit, Decimal("250.00"))
         messages = list(response.wsgi_request._messages)
@@ -2737,3 +2501,157 @@ class AccountBackupTests(TestCase):
         self.assertTrue(restored.json()["restored"])
         self.cash = Account.objects.get(user=self.user, account_code="CASH")
         self.assertEqual(self.cash.opening_deposit, Decimal("250.00"))
+
+
+class ApiAccessTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(
+            "api-user", password="api-password"
+        )
+        ensure_user_setup(self.user)
+        self.cash = Account.objects.get(user=self.user, account_code="CASH")
+        self.cash.opening_deposit = Decimal("100.00")
+        self.cash.save()
+        self.token = create_api_key(
+            user=self.user,
+            name="Automation",
+            expires_at=timezone.now() + timedelta(days=30),
+        )
+        self.authorization = f"Bearer {self.token}"
+
+    def test_api_key_authenticates_and_updates_last_used(self):
+        key = UserApiKey.objects.get(user=self.user)
+        self.assertNotEqual(key.key_hash, self.token)
+        self.assertIsNone(key.last_used_at)
+        response = self.client.get(
+            reverse("snapshot_list_api"),
+            HTTP_AUTHORIZATION=self.authorization,
+        )
+        self.assertEqual(response.status_code, 200)
+        key.refresh_from_db()
+        self.assertIsNotNone(key.last_used_at)
+        backup = self.client.get(
+            reverse("account_backup_api"),
+            HTTP_AUTHORIZATION=self.authorization,
+        )
+        self.assertEqual(backup.status_code, 200)
+        self.assertEqual(backup["Content-Type"], "application/zip")
+
+    def test_expired_and_revoked_keys_are_rejected(self):
+        key = UserApiKey.objects.get(user=self.user)
+        key.expires_at = timezone.now() - timedelta(seconds=1)
+        key.save(update_fields=("expires_at",))
+        expired = self.client.get(
+            reverse("snapshot_list_api"),
+            HTTP_AUTHORIZATION=self.authorization,
+        )
+        self.assertEqual(expired.status_code, 401)
+
+        key.expires_at = timezone.now() + timedelta(days=1)
+        key.revoked_at = timezone.now()
+        key.save(update_fields=("expires_at", "revoked_at"))
+        revoked = self.client.get(
+            reverse("snapshot_list_api"),
+            HTTP_AUTHORIZATION=self.authorization,
+        )
+        self.assertEqual(revoked.status_code, 401)
+
+    def test_settings_create_shows_key_once_and_revoke_manages_it(self):
+        self.client.force_login(self.user)
+        expires_at = timezone.localtime(
+            timezone.now() + timedelta(days=7)
+        ).strftime("%Y-%m-%dT%H:%M")
+        response = self.client.post(
+            reverse("api_key_create"),
+            {"name": "Browser app", "expires_at": expires_at},
+        )
+        self.assertRedirects(
+            response, reverse("preferences"), fetch_redirect_response=False
+        )
+        page = self.client.get(reverse("preferences"))
+        created = UserApiKey.objects.get(user=self.user, name="Browser app")
+        self.assertContains(page, "New API key")
+        self.assertContains(page, created.prefix)
+        self.assertTrue(created.is_active)
+
+        second_page = self.client.get(reverse("preferences"))
+        self.assertNotContains(second_page, "New API key")
+        revoked = self.client.post(
+            reverse("api_key_revoke", args=(created.id,))
+        )
+        self.assertRedirects(revoked, reverse("preferences"))
+        created.refresh_from_db()
+        self.assertIsNotNone(created.revoked_at)
+
+    def test_snapshot_api_returns_latest_confirmed_snapshot_by_name(self):
+        first = capture_financial_snapshot(
+            user=self.user, name="Month end", ledger_accounts=[self.cash]
+        )
+        confirmed = capture_financial_snapshot(
+            user=self.user, name="Month end", ledger_accounts=[self.cash]
+        )
+        self.cash.opening_deposit = Decimal("150.00")
+        self.cash.save()
+        unconfirmed = capture_financial_snapshot(
+            user=self.user, name="Month end", ledger_accounts=[self.cash]
+        )
+        other_name = capture_financial_snapshot(
+            user=self.user, name="Year end", ledger_accounts=[self.cash]
+        )
+
+        response = self.client.get(
+            reverse("snapshot_latest_confirmed_api"),
+            {"name": "month END"},
+            HTTP_AUTHORIZATION=self.authorization,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["id"], confirmed.id)
+        self.assertTrue(response.json()["confirmed"])
+        self.assertEqual(response.json()["ledger_net_value"], "100.00")
+        self.assertNotEqual(response.json()["id"], first.id)
+        self.assertNotEqual(response.json()["id"], unconfirmed.id)
+        self.assertNotEqual(response.json()["id"], other_name.id)
+        self.assertTrue(response.json()["entries"])
+
+    def test_snapshot_list_filters_name_and_confirmed_and_is_user_scoped(self):
+        capture_financial_snapshot(
+            user=self.user, name="Weekly", ledger_accounts=[self.cash]
+        )
+        confirmed = capture_financial_snapshot(
+            user=self.user, name="Weekly", ledger_accounts=[self.cash]
+        )
+        other = get_user_model().objects.create_user(
+            "other-api-user", password="password"
+        )
+        ensure_user_setup(other)
+        other_cash = Account.objects.get(user=other, account_code="CASH")
+        other_snapshot = capture_financial_snapshot(
+            user=other, name="Weekly", ledger_accounts=[other_cash]
+        )
+
+        response = self.client.get(
+            reverse("snapshot_list_api"),
+            {"name": "weekly", "confirmed": "true"},
+            HTTP_AUTHORIZATION=self.authorization,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["count"], 1)
+        self.assertEqual(response.json()["snapshots"][0]["id"], confirmed.id)
+        self.assertNotEqual(response.json()["snapshots"][0]["id"], other_snapshot.id)
+
+        detail = self.client.get(
+            reverse("snapshot_detail_api", args=(other_snapshot.id,)),
+            HTTP_AUTHORIZATION=self.authorization,
+        )
+        self.assertEqual(detail.status_code, 404)
+
+    def test_snapshot_api_requires_authentication_and_name(self):
+        self.assertEqual(
+            self.client.get(reverse("snapshot_list_api")).status_code, 401
+        )
+        response = self.client.get(
+            reverse("snapshot_latest_confirmed_api"),
+            HTTP_AUTHORIZATION=self.authorization,
+        )
+        self.assertEqual(response.status_code, 400)

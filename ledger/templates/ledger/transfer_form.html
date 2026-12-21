@@ -6,30 +6,14 @@
   <form method="post" id="transfer-form">
     {% csrf_token %}
     {{ form.non_field_errors }}
-    <p>{{ form.foreign_transaction.errors }}{{ form.foreign_transaction }} {{ form.foreign_transaction.label_tag }}</p>
     <p>{{ form.source_account.errors }}{{ form.source_account.label_tag }} {{ form.source_account }}</p>
-    <p id="local-destination">{{ form.destination_account.errors }}{{ form.destination_account.label_tag }} {{ form.destination_account }}</p>
-    <p id="foreign-destination" hidden>{{ form.foreign_destination.errors }}{{ form.foreign_destination.label_tag }} {{ form.foreign_destination }}</p>
+    <p>{{ form.destination_account.errors }}{{ form.destination_account.label_tag }} {{ form.destination_account }}</p>
     <p>{{ form.occurred_at.errors }}{{ form.occurred_at.label_tag }} {{ form.occurred_at }} <span class="helptext">{{ form.occurred_at.help_text }}</span></p>
     <p>{{ form.amount.errors }}{{ form.amount.label_tag }} {{ form.amount }}</p>
     <p>{{ form.fee.errors }}{{ form.fee.label_tag }} {{ form.fee }}</p>
     <p>{{ form.label.errors }}{{ form.label.label_tag }} {{ form.label }}</p>
     <p>{{ form.narration.errors }}{{ form.narration.label_tag }} {{ form.narration }}</p>
-    {{ form.idempotency_token }}
     <div class="actions"><button type="submit">Submit transfer</button><a class="button secondary" href="{% url 'transaction_list' %}">Cancel</a></div>
   </form>
 </section>
-<script>
-(function () {
-  const toggle = document.getElementById('id_foreign_transaction');
-  const localDestination = document.getElementById('local-destination');
-  const foreignDestination = document.getElementById('foreign-destination');
-  function updateMode() {
-    localDestination.hidden = toggle.checked;
-    foreignDestination.hidden = !toggle.checked;
-  }
-  toggle.addEventListener('change', updateMode);
-  updateMode();
-}());
-</script>
 {% endblock %}

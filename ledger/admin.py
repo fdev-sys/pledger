@@ -19,7 +19,7 @@ from .models import (
     Transaction,
     TransactionAttachment,
     Transfer,
-    UserConnection,
+    UserApiKey,
     UserPreference,
 )
 
@@ -52,8 +52,8 @@ class TransactionAdmin(admin.ModelAdmin):
 admin.site.register(AccountOwner)
 admin.site.register(AccountGroup)
 admin.site.register(Transfer)
-admin.site.register(UserConnection)
 admin.site.register(TransactionAttachment)
+admin.site.register(UserApiKey)
 
 @admin.register(UserPreference)
 class UserPreferenceAdmin(admin.ModelAdmin):

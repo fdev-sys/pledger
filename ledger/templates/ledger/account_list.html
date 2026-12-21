@@ -20,14 +20,13 @@
 <section class="box">
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Code</th><th>Name</th><th>Type</th><th>Visibility</th><th>Owner</th><th>Group</th><th>Balance</th><th>Status</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Code</th><th>Name</th><th>Type</th><th>Owner</th><th>Group</th><th>Balance</th><th>Status</th><th>Actions</th></tr></thead>
       <tbody>
       {% for account in accounts %}
         <tr>
           <td><a href="{% url 'account_detail' account.id %}">{{ account.account_code }}</a></td>
           <td><a href="{% url 'account_detail' account.id %}">{{ account.name }}</a></td>
           <td>{{ account.account_type }}</td>
-          <td>{% if account.is_public %}Public to connections{% else %}Private{% endif %}</td>
           <td>{{ account.owner|default:"-" }}</td>
           <td>{{ account.group|default:"-" }}</td>
           <td>{{ account.current_balance }}</td>
@@ -36,7 +35,7 @@
             {% if account.active %}<a href="{% url 'account_edit' account.id %}">Edit</a>{% endif %}
           </td>
         </tr>
-      {% empty %}<tr><td colspan="9">No {{ active_status }} accounts found.</td></tr>{% endfor %}
+      {% empty %}<tr><td colspan="8">No {{ active_status }} accounts found.</td></tr>{% endfor %}
       </tbody>
     </table>
   </div>

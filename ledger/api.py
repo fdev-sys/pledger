@@ -17,17 +17,25 @@ from .backups import (
     create_account_backup,
     restore_account_backup,
 )
+from .api_keys import authenticate_api_key
+from .models import FinancialSnapshot
 
 
-def _basic_authenticated_user(request):
+def _authenticated_user(request):
     authorization = request.headers.get("Authorization", "")
     scheme, separator, credentials = authorization.partition(" ")
-    if not separator or scheme.lower() != "basic":
+    if not separator:
+        return None
+    if scheme.lower() == "bearer":
+        return authenticate_api_key(credentials.strip())
+    if scheme.lower() != "basic":
         return None
     try:
-        username, password = base64.b64decode(
-            credentials.encode("ascii"), validate=True
-        ).decode("utf-8").split(":", 1)
+        username, password = (
+            base64.b64decode(credentials.encode("ascii"), validate=True)
+            .decode("utf-8")
+            .split(":", 1)
+        )
     except (UnicodeDecodeError, UnicodeEncodeError, ValueError, binascii.Error):
         return None
     return authenticate(request=request, username=username, password=password)
@@ -35,17 +43,17 @@ def _basic_authenticated_user(request):
 
 def _authentication_error():
     response = JsonResponse(
-        {"error": "Valid Pledger username and password are required."},
+        {"error": "A valid Pledger API key or username and password is required."},
         status=401,
     )
-    response["WWW-Authenticate"] = 'Basic realm="Pledger account backup"'
+    response["WWW-Authenticate"] = 'Bearer realm="Pledger API", Basic realm="Pledger API"'
     return response
 
 
 @never_cache
 @require_GET
 def account_backup_download_api(request):
-    user = _basic_authenticated_user(request)
+    user = _authenticated_user(request)
     if user is None:
         return _authentication_error()
     try:
@@ -63,7 +71,7 @@ def account_backup_download_api(request):
 @never_cache
 @require_POST
 def account_backup_restore_api(request):
-    user = _basic_authenticated_user(request)
+    user = _authenticated_user(request)
     if user is None:
         return _authentication_error()
     uploaded_file = request.FILES.get("backup")
@@ -77,3 +85,130 @@ def account_backup_restore_api(request):
     except ValidationError as error:
         return JsonResponse({"error": error.messages[0]}, status=400)
     return JsonResponse({"restored": True, **result})
+
+
+def _decimal(value):
+    return None if value is None else str(value)
+
+
+def _snapshot_payload(snapshot, *, include_details=False):
+    payload = {
+        "id": snapshot.pk,
+        "name": snapshot.name,
+        "captured_at": snapshot.captured_at.isoformat(),
+        "confirmed": snapshot.is_confirmed,
+        "notes": snapshot.notes,
+        "previous_snapshot_id": snapshot.previous_snapshot_id,
+        "ledger_net_value": _decimal(snapshot.ledger_net_value),
+        "investment_value": _decimal(snapshot.investment_value),
+        "project_value": _decimal(snapshot.project_value),
+        "net_position": _decimal(snapshot.net_position),
+        "ledger_difference": _decimal(snapshot.ledger_difference),
+        "investment_difference": _decimal(snapshot.investment_difference),
+        "net_difference": _decimal(snapshot.net_difference),
+    }
+    if include_details:
+        payload["entries"] = [
+            {
+                "id": entry.pk,
+                "category": entry.category,
+                "source_id": entry.source_id,
+                "parent_name": entry.parent_name,
+                "name": entry.name,
+                "reference": entry.reference,
+                "account_type": entry.account_type,
+                "status": entry.status,
+                "current_value": _decimal(entry.current_value),
+                "previous_value": _decimal(entry.previous_value),
+                "difference": _decimal(entry.difference),
+                "net_contribution": _decimal(entry.net_contribution),
+                "total_payouts": _decimal(entry.total_payouts),
+                "simple_return": _decimal(entry.simple_return),
+            }
+            for entry in snapshot.entries.all()
+        ]
+        payload["justifications"] = [
+            {
+                "id": justification.pk,
+                "category": justification.category,
+                "amount": _decimal(justification.amount),
+                "narration": justification.narration,
+                "created_at": justification.created_at.isoformat(),
+            }
+            for justification in snapshot.justifications.all()
+        ]
+    return payload
+
+
+def _snapshot_queryset(user):
+    return FinancialSnapshot.objects.filter(user=user).select_related(
+        "previous_snapshot"
+    ).prefetch_related("entries", "justifications")
+
+
+@never_cache
+@require_GET
+def snapshot_list_api(request):
+    user = _authenticated_user(request)
+    if user is None:
+        return _authentication_error()
+    try:
+        limit = min(max(int(request.GET.get("limit", "50")), 1), 100)
+    except ValueError:
+        return JsonResponse({"error": "limit must be an integer."}, status=400)
+    snapshots = _snapshot_queryset(user)
+    name = request.GET.get("name", "").strip()
+    if name:
+        snapshots = snapshots.filter(name__iexact=name)
+    confirmed_only = request.GET.get("confirmed", "").lower() == "true"
+    if confirmed_only:
+        snapshots = [
+            snapshot for snapshot in snapshots.order_by("-captured_at", "-id")
+            if snapshot.is_confirmed
+        ][:limit]
+    else:
+        snapshots = snapshots.order_by("-captured_at", "-id")[:limit]
+    return JsonResponse(
+        {
+            "count": len(snapshots),
+            "snapshots": [
+                _snapshot_payload(snapshot) for snapshot in snapshots
+            ],
+        }
+    )
+
+
+@never_cache
+@require_GET
+def snapshot_latest_confirmed_api(request):
+    user = _authenticated_user(request)
+    if user is None:
+        return _authentication_error()
+    name = request.GET.get("name", "").strip()
+    if not name:
+        return JsonResponse({"error": "The snapshot name is required."}, status=400)
+    snapshots = _snapshot_queryset(user).filter(name__iexact=name).order_by(
+        "-captured_at", "-id"
+    )
+    snapshot = next(
+        (candidate for candidate in snapshots if candidate.is_confirmed),
+        None,
+    )
+    if snapshot is None:
+        return JsonResponse(
+            {"error": "No confirmed snapshot was found with that name."},
+            status=404,
+        )
+    return JsonResponse(_snapshot_payload(snapshot, include_details=True))
+
+
+@never_cache
+@require_GET
+def snapshot_detail_api(request, snapshot_id):
+    user = _authenticated_user(request)
+    if user is None:
+        return _authentication_error()
+    snapshot = _snapshot_queryset(user).filter(pk=snapshot_id).first()
+    if snapshot is None:
+        return JsonResponse({"error": "Snapshot not found."}, status=404)
+    return JsonResponse(_snapshot_payload(snapshot, include_details=True))

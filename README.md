@@ -25,14 +25,10 @@ Open `http://127.0.0.1:8000/`. A normal account can also be created at `/signup/
 - Local transfers appear once in transaction history and exports while both account entries are retained
 - Entity, liability, and representational Proxy accounts
 - Active, archived, and all-record views
-- User connections using exact usernames, with accept/reject/block workflows
-- Public accounts visible only to accepted connections
-- Pending inter-user transfers with recipient approval
 - Isolated project ledgers with opening funding, a project pool, dedicated sub-accounts, and internal transfers
 - Subtransactions on regular deposits and withdrawals, with total allocation validation
 - Simplified investment portfolios with balance accounts, signed adjustments, payouts, and return tracking
 - Configurable frozen financial snapshots with previous-value comparisons and CSV export
-- Local, inter-user, and all transaction history scopes
 - Profile icons, email/name settings, and secure password changes
 - CSV exports
 
@@ -86,11 +82,13 @@ uv run python manage.py close_financial_years
 
 An authenticated user can download a flat-file ZIP archive from **Settings**.
 The archive contains that user's profile preferences, owners/groups, accounts,
-transactions, attachment data, projects, investments, snapshots, snapshot
-templates, relevant connections, and both sides of related foreign transfers.
-The authenticated password and other users' unrelated data are not exported.
+transactions, attachment data, projects, investments, snapshots and snapshot
+templates. The authenticated password is not exported.
 Restore requires the current password, replaces the account's current Pledger
 data atomically, and preserves the authenticated user's credentials.
+The archive can be restored into a different, newly created Pledger account:
+its current username and password remain unchanged, while the backed-up data
+and relationships become owned by that account.
 
 The same operations are available over HTTP Basic authentication:
 
@@ -98,11 +96,31 @@ The same operations are available over HTTP Basic authentication:
 - `POST /api/account/restore/` accepts a multipart field named `backup` and
   replaces the authenticated account's data.
 
+API keys can be created, expired, listed, and revoked under **Settings**. Send a
+key as `Authorization: Bearer <key>`. Keys are stored as hashes and the complete
+secret is displayed only once. Existing backup and restore endpoints accept
+either Bearer keys or HTTP Basic credentials.
+
+Snapshot endpoints:
+
+- `GET /api/snapshots/` lists the user's snapshots. Optional `name`,
+  `confirmed=true`, and `limit` (1-100) filters are supported.
+- `GET /api/snapshots/latest-confirmed/?name=Month%20end` returns the newest
+  confirmed snapshot with that exact name (case-insensitive), including frozen
+  entries and justifications.
+- `GET /api/snapshots/<id>/` returns one snapshot with entries and
+  justifications.
+
+Amounts are JSON strings to preserve decimal precision. Snapshot names are
+unique only as filters here; multiple snapshots with the same name are ordered
+newest first. No API key is included in a backup, and restoring does not change
+the current account's credentials or API keys.
+
 Use these endpoints only over HTTPS. `ACCOUNT_BACKUP_MAX_BYTES` defaults to 250
 MiB and can be raised for larger accounts. Archives are signed using
 `ACCOUNT_BACKUP_SECRET` (the Django `SECRET_KEY` by default), so keep that stable
 to restore previously downloaded backups. The archive signature prevents a user
-from editing shared connection or foreign-transfer records before restore.
+from editing backup records before restore.
 
 ## Hosting
 

@@ -25,7 +25,6 @@ from .models import (
     Transaction,
     TransactionAttachment,
     Transfer,
-    UserConnection,
     UserPreference,
 )
 
@@ -84,98 +83,6 @@ def create_transaction(
     entry.full_clean()
     entry.save()
     return entry
-
-
-def connected_user_ids(user):
-    accepted = UserConnection.objects.filter(status=UserConnection.ACCEPTED).filter(
-        Q(user_a=user) | Q(user_b=user)
-    )
-    ids = set()
-    for connection in accepted:
-        ids.add(connection.other_user(user).id)
-    return ids
-
-
-def public_accounts_for_connections(user):
-    return Account.objects.filter(
-        user_id__in=connected_user_ids(user), is_public=True, active=True
-    ).select_related("user").exclude(user=user)
-
-
-def send_connection_request(*, requester, username):
-    from django.contrib.auth import get_user_model
-
-    username = str(username or "").strip()
-    if not username or username == requester.username:
-        raise ValidationError("Enter another user's exact username.")
-    try:
-        recipient = get_user_model().objects.get(username=username)
-    except get_user_model().DoesNotExist as error:
-        raise ValidationError("No connection request was sent.") from error
-
-    connection = UserConnection.between(requester, recipient)
-    if connection and connection.status == UserConnection.BLOCKED:
-        raise ValidationError("No connection request was sent.")
-    if connection and connection.status == UserConnection.ACCEPTED:
-        raise ValidationError("You are already connected.")
-    if connection and connection.status == UserConnection.PENDING:
-        raise ValidationError("A connection request is already pending.")
-    if connection:
-        connection.status = UserConnection.PENDING
-        connection.requested_by = requester
-        connection.blocked_by = None
-        connection.save(update_fields=("status", "requested_by", "blocked_by", "updated_at"))
-        return connection
-    return UserConnection.objects.create(
-        user_a=requester,
-        user_b=recipient,
-        requested_by=requester,
-        status=UserConnection.PENDING,
-    )
-
-
-@transaction.atomic
-def decide_connection(*, connection, user, accept):
-    connection = UserConnection.objects.select_for_update().get(pk=connection.pk)
-    if connection.requested_by_id == user.id or connection.status != UserConnection.PENDING:
-        raise ValidationError("This connection request cannot be updated.")
-    connection.status = UserConnection.ACCEPTED if accept else UserConnection.REJECTED
-    connection.save(update_fields=("status", "updated_at"))
-    return connection
-
-
-@transaction.atomic
-def block_user(*, user, other_user):
-    if user.id == other_user.id:
-        raise ValidationError("You cannot block yourself.")
-    connection = UserConnection.between(user, other_user)
-    if connection:
-        connection.status = UserConnection.BLOCKED
-        connection.blocked_by = user
-        connection.save(update_fields=("status", "blocked_by", "updated_at"))
-    else:
-        connection = UserConnection.objects.create(
-            user_a=user,
-            user_b=other_user,
-            requested_by=user,
-            blocked_by=user,
-            status=UserConnection.BLOCKED,
-        )
-    Transfer.objects.filter(
-        user__in=(user, other_user),
-        destination_account__user__in=(user, other_user),
-        status=Transfer.PENDING,
-        is_foreign=True,
-    ).update(status=Transfer.CANCELLED, responded_at=timezone.now())
-    return connection
-
-
-@transaction.atomic
-def unblock_user(*, connection, user):
-    connection = UserConnection.objects.select_for_update().get(pk=connection.pk)
-    if connection.status != UserConnection.BLOCKED or connection.blocked_by_id != user.id:
-        raise ValidationError("Only the user who blocked this relationship can unblock it.")
-    connection.delete()
 
 
 def update_transaction(
@@ -254,8 +161,6 @@ def update_local_transfer(
     transfer, *, source_account, destination_account, amount, fee, label, narration, occurred_at
 ):
     transfer = Transfer.objects.select_for_update().get(pk=transfer.pk)
-    if transfer.is_foreign:
-        raise ValidationError("Inter-user transfers cannot be edited.")
     entries = list(transfer.transactions.select_for_update())
     withdrawals = [entry for entry in entries if entry.kind == Transaction.WITHDRAWAL]
     deposits = [entry for entry in entries if entry.kind == Transaction.DEPOSIT]
@@ -285,107 +190,6 @@ def update_local_transfer(
     transfer.save()
     for entry in entries:
         entry.save()
-    return transfer
-
-
-@transaction.atomic
-def create_foreign_transfer(
-    *, user, source_account, destination_account, amount, narration, fee=0,
-    label="general", idempotency_token="", occurred_at=None,
-):
-    if source_account.user_id != user.id:
-        raise ValidationError("Choose one of your accounts as the source.")
-    if not destination_account.active or not destination_account.is_public:
-        raise ValidationError("The selected destination account is not available.")
-    if not UserConnection.are_connected(user, destination_account.user):
-        raise ValidationError("Connect with this user before sending a transfer.")
-    token = str(idempotency_token or secrets.token_hex(24))[:64]
-    existing = Transfer.objects.filter(user=user, idempotency_token=token).first()
-    if existing:
-        return existing
-    if occurred_at is None:
-        occurred_at = timezone.now()
-    transfer = Transfer(
-        user=user,
-        public_id=public_transaction_id(occurred_at),
-        occurred_at=occurred_at,
-        amount=Decimal(str(amount)),
-        fee=Decimal(str(fee or 0)),
-        label=label,
-        narration=str(narration).strip(),
-        source_account=source_account,
-        destination_account=destination_account,
-        status=Transfer.PENDING,
-        is_foreign=True,
-        idempotency_token=token,
-    )
-    transfer.full_clean()
-    transfer.save()
-    return transfer
-
-
-@transaction.atomic
-def respond_to_foreign_transfer(*, transfer, user, accept):
-    transfer = Transfer.objects.select_for_update().select_related(
-        "source_account", "destination_account"
-    ).get(pk=transfer.pk)
-    if not transfer.is_foreign or transfer.destination_account.user_id != user.id:
-        raise ValidationError("This transfer request is not addressed to you.")
-    if transfer.status != Transfer.PENDING:
-        raise ValidationError("This transfer request has already been resolved.")
-    if not UserConnection.are_connected(transfer.user, user):
-        raise ValidationError("The connection is no longer active.")
-    if accept:
-        if not transfer.source_account.active or not transfer.destination_account.active:
-            raise ValidationError("One of the transfer accounts is no longer active.")
-        if not transfer.destination_account.is_public:
-            raise ValidationError("The destination account is no longer public.")
-        withdrawal = Transaction(
-            user=transfer.user,
-            public_id=transfer.public_id,
-            kind=Transaction.WITHDRAWAL,
-            occurred_at=transfer.occurred_at,
-            amount=transfer.amount,
-            fee=transfer.fee,
-            narration=transfer.narration,
-            label=transfer.label,
-            account=transfer.source_account,
-            transfer=transfer,
-        )
-        deposit = Transaction(
-            user=user,
-            public_id=public_transaction_id(transfer.occurred_at),
-            kind=Transaction.DEPOSIT,
-            occurred_at=transfer.occurred_at,
-            amount=transfer.amount,
-            fee=0,
-            narration=transfer.narration,
-            label=transfer.label,
-            account=transfer.destination_account,
-            transfer=transfer,
-        )
-        withdrawal.full_clean()
-        deposit.full_clean()
-        withdrawal.save()
-        deposit.save()
-        transfer.status = Transfer.ACCEPTED
-    else:
-        transfer.status = Transfer.REJECTED
-    transfer.responded_at = timezone.now()
-    transfer.save(update_fields=("status", "responded_at"))
-    return transfer
-
-
-@transaction.atomic
-def cancel_foreign_transfer(*, transfer, user):
-    transfer = Transfer.objects.select_for_update().get(pk=transfer.pk)
-    if transfer.user_id != user.id or not transfer.is_foreign:
-        raise ValidationError("You cannot cancel this transfer request.")
-    if transfer.status != Transfer.PENDING:
-        raise ValidationError("Only pending transfer requests can be cancelled.")
-    transfer.status = Transfer.CANCELLED
-    transfer.responded_at = timezone.now()
-    transfer.save(update_fields=("status", "responded_at"))
     return transfer
 
 
@@ -706,7 +510,6 @@ def filtered_transactions(user, filters):
         "transfer__destination_account__user",
     )
     account_id = filters.get("account")
-    scope = filters.get("scope") or "all"
     kind = filters.get("kind")
     label = filters.get("label")
     start = filters.get("start")
@@ -714,10 +517,6 @@ def filtered_transactions(user, filters):
     search = str(filters.get("search") or "").strip()
     if account_id:
         queryset = queryset.filter(account_id=account_id)
-    if scope == "local":
-        queryset = queryset.filter(Q(transfer__isnull=True) | Q(transfer__is_foreign=False))
-    elif scope == "inter_user":
-        queryset = queryset.filter(transfer__is_foreign=True)
     if kind:
         queryset = queryset.filter(kind=kind)
     if label:
@@ -736,10 +535,8 @@ def filtered_transactions(user, filters):
             | Q(account__group__name__icontains=search)
             | Q(transfer__source_account__account_code__icontains=search)
             | Q(transfer__source_account__name__icontains=search)
-            | Q(transfer__source_account__user__username__icontains=search)
             | Q(transfer__destination_account__account_code__icontains=search)
             | Q(transfer__destination_account__name__icontains=search)
-            | Q(transfer__destination_account__user__username__icontains=search)
         )
     matching_withdrawal = queryset.filter(
         transfer_id=OuterRef("transfer_id"), kind=Transaction.WITHDRAWAL
@@ -747,7 +544,7 @@ def filtered_transactions(user, filters):
     return queryset.annotate(
         matching_transfer_withdrawal=Exists(matching_withdrawal)
     ).exclude(
-        transfer__is_foreign=False,
+        transfer__isnull=False,
         kind=Transaction.DEPOSIT,
         matching_transfer_withdrawal=True,
     )

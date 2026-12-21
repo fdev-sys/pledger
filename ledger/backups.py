@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import io
 import json
+import secrets
 import zipfile
 from collections import OrderedDict
 
@@ -11,7 +12,6 @@ from django.core import serializers
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.core.serializers.base import DeserializationError
 from django.db import DatabaseError, transaction
-from django.db.models import Q
 from django.utils import timezone
 
 from .models import (
@@ -34,13 +34,12 @@ from .models import (
     TransactionAttachment,
     TransactionBreakdown,
     Transfer,
-    UserConnection,
     UserPreference,
 )
 
 
 BACKUP_FORMAT = "pledger-account-backup"
-BACKUP_VERSION = 1
+BACKUP_VERSION = 2
 DEFAULT_MAX_BACKUP_BYTES = 250 * 1024 * 1024
 MAX_ARCHIVE_ENTRIES = 500_000
 ARCHIVE_FILES = {"manifest.json", "payload.json"}
@@ -68,19 +67,11 @@ def _signature_bytes(manifest, payload_bytes):
 
 
 def _backup_model_querysets(user):
-    transfers = Transfer.objects.filter(
-        Q(user=user) | Q(source_account__user=user) | Q(destination_account__user=user)
-    ).distinct()
-    transactions = Transaction.objects.filter(
-        Q(user=user) | Q(transfer__in=transfers)
-    ).distinct()
+    transfers = Transfer.objects.filter(user=user)
+    transactions = Transaction.objects.filter(user=user)
 
     return OrderedDict(
         [
-            (
-                UserConnection,
-                UserConnection.objects.filter(Q(user_a=user) | Q(user_b=user)),
-            ),
             (AccountOwner, AccountOwner.objects.filter(user=user)),
             (AccountGroup, AccountGroup.objects.filter(user=user)),
             (Account, Account.objects.filter(user=user)),
@@ -293,10 +284,9 @@ def _read_archive(uploaded_file, *, max_bytes):
 
 
 def _validated_payload(manifest, payload, user):
-    if manifest.get("username") != user.username:
-        raise ValidationError(
-            "This backup belongs to a different account. Sign in to that account to restore it."
-        )
+    source_username = manifest.get("username")
+    if not isinstance(source_username, str) or not source_username:
+        raise ValidationError("The backup account identity is invalid.")
     profile = payload.get("profile")
     tables = payload.get("tables")
     expected_models = {
@@ -404,11 +394,20 @@ def _validated_payload(manifest, payload, user):
 
     user_model = get_user_model()
     for username in external_users:
+        if username == source_username:
+            continue
         if not user_model.objects.filter(username=username).exists():
             raise ValidationError(
                 f"The connected user '{username}' no longer exists; restore cannot continue."
             )
     for username, account_code in external_accounts:
+        if username == source_username:
+            own_account_codes = {
+                row["fields"].get("account_code")
+                for row in tables[Account._meta.label_lower]
+            }
+            if account_code in own_account_codes:
+                continue
         if not Account.objects.filter(
             user__username=username, account_code=account_code
         ).exists():
@@ -416,7 +415,7 @@ def _validated_payload(manifest, payload, user):
                 "A connected account used by this backup no longer exists; restore cannot continue."
             )
 
-    return profile, tables, models_by_label, included_pks
+    return profile, tables, models_by_label, included_pks, source_username
 
 
 def _delete_account_data(user):
@@ -434,7 +433,6 @@ def _delete_account_data(user):
         TransactionBreakdown,
         Transaction,
         Transfer,
-        UserConnection,
         Account,
         AccountGroup,
         AccountOwner,
@@ -443,7 +441,23 @@ def _delete_account_data(user):
         querysets[model].delete()
 
 
-def _restore_table(model, rows, pk_maps):
+def _available_unique_value(model, field_name, original):
+    candidate = original
+    while (
+        model.objects.filter(**{field_name: candidate}).exists()
+        or (
+            field_name == "public_id"
+            and (
+                Transaction.objects.filter(public_id=candidate).exists()
+                or Transfer.objects.filter(public_id=candidate).exists()
+            )
+        )
+    ):
+        candidate = secrets.token_hex(16)
+    return candidate
+
+
+def _restore_table(model, rows, pk_maps, *, source_username, target_user, unique_maps):
     many_to_many = []
     for row in rows:
         restored = dict(row)
@@ -460,14 +474,26 @@ def _restore_table(model, rows, pk_maps):
                 continue
             if isinstance(value, dict):
                 if value[REFERENCE_KEY] == "user":
+                    username = value["username"]
                     restored["fields"][field_name] = get_user_model().objects.only(
                         "pk"
-                    ).get(username=value["username"]).pk
+                    ).get(
+                        username=(
+                            target_user.username
+                            if username == source_username
+                            else username
+                        )
+                    ).pk
                 elif value[REFERENCE_KEY] == "account":
+                    username = value["username"]
                     restored["fields"][field_name] = (
                         Account.objects.only("pk")
                         .get(
-                            user__username=value["username"],
+                            user__username=(
+                                target_user.username
+                                if username == source_username
+                                else username
+                            ),
                             account_code=value["account_code"],
                         )
                         .pk
@@ -475,6 +501,26 @@ def _restore_table(model, rows, pk_maps):
             elif field.remote_field.model is not get_user_model():
                 related_label = field.remote_field.model._meta.label_lower
                 restored["fields"][field_name] = pk_maps[related_label][value]
+
+        for field in ("public_id", "stored_name"):
+            if field not in restored["fields"]:
+                continue
+            original = restored["fields"][field]
+            key = (model._meta.label_lower, field, original)
+            if field == "public_id":
+                key = ("public_id", original)
+            restored["fields"][field] = unique_maps.setdefault(
+                key,
+                _available_unique_value(model, field, original),
+            )
+        if (
+            model is TransactionAttachment
+            and restored["fields"].get("transaction_key")
+        ):
+            transaction_key = restored["fields"]["transaction_key"]
+            restored["fields"]["transaction_key"] = unique_maps.get(
+                ("public_id", transaction_key), transaction_key
+            )
 
         restored["fields"] = {
             name: value
@@ -515,7 +561,7 @@ def restore_account_backup(*, user, uploaded_file):
         getattr(settings, "ACCOUNT_BACKUP_MAX_BYTES", DEFAULT_MAX_BACKUP_BYTES)
     )
     manifest, payload = _read_archive(uploaded_file, max_bytes=max_bytes)
-    profile, tables, _, included_pks = _validated_payload(
+    profile, tables, _, included_pks, source_username = _validated_payload(
         manifest, payload, user
     )
 
@@ -526,10 +572,18 @@ def restore_account_backup(*, user, uploaded_file):
     _delete_account_data(locked_user)
 
     pk_maps = {label: {} for label in included_pks}
+    unique_maps = {}
     restore_order = tuple(model for model in _backup_model_querysets(locked_user))
     for model in restore_order:
         label = model._meta.label_lower
-        _restore_table(model, tables[label], pk_maps)
+        _restore_table(
+            model,
+            tables[label],
+            pk_maps,
+            source_username=source_username,
+            target_user=locked_user,
+            unique_maps=unique_maps,
+        )
 
     for field in ("first_name", "last_name", "email"):
         max_length = locked_user._meta.get_field(field).max_length

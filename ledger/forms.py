@@ -58,6 +58,41 @@ class AccountBackupRestoreForm(forms.Form):
         return password
 
 
+class ApiKeyForm(forms.Form):
+    name = forms.CharField(
+        max_length=100,
+        help_text="A label to identify this key, such as 'Accounting app'.",
+    )
+    expires_at = forms.DateTimeField(
+        label="Expires",
+        widget=forms.DateTimeInput(
+            attrs={"type": "datetime-local"},
+            format="%Y-%m-%dT%H:%M",
+        ),
+        help_text="The key will stop working after this time.",
+    )
+
+    def __init__(self, *args, user=None, **kwargs):
+        self.user = user
+        super().__init__(*args, **kwargs)
+
+    def clean_name(self):
+        name = self.cleaned_data["name"].strip()
+        if not name:
+            raise forms.ValidationError("Enter a key name.")
+        from .models import UserApiKey
+
+        if UserApiKey.objects.filter(user=self.user, name__iexact=name).exists():
+            raise forms.ValidationError("An API key with this name already exists.")
+        return name
+
+    def clean_expires_at(self):
+        expires_at = self.cleaned_data["expires_at"]
+        if expires_at <= timezone.now():
+            raise forms.ValidationError("Choose an expiry time in the future.")
+        return expires_at
+
+
 class OwnerForm(forms.ModelForm):
     class Meta:
         model = AccountOwner
@@ -81,7 +116,7 @@ class AccountForm(forms.ModelForm):
         model = Account
         fields = (
             "account_code", "name", "account_type", "opening_deposit",
-            "opening_withdrawal", "owner", "group", "is_public", "annual_reset",
+            "opening_withdrawal", "owner", "group", "annual_reset",
         )
         widgets = {
             "opening_deposit": forms.NumberInput(attrs={"step": "0.01", "min": "0"}),
@@ -139,47 +174,29 @@ class TransactionForm(forms.Form):
         )
 
 
-class PublicAccountChoiceField(forms.ModelChoiceField):
-    def label_from_instance(self, account):
-        return f"{account.user.username} / {account.account_code} - {account.name}"
-
-
 class TransferForm(forms.Form):
-    foreign_transaction = forms.BooleanField(required=False, label="Foreign transaction")
     source_account = forms.ModelChoiceField(queryset=Account.objects.none())
     destination_account = forms.ModelChoiceField(
-        queryset=Account.objects.none(), required=False, label="Destination account"
-    )
-    foreign_destination = PublicAccountChoiceField(
-        queryset=Account.objects.none(), required=False, label="Public account"
+        queryset=Account.objects.none(), label="Destination account"
     )
     occurred_at = TransactionForm.base_fields["occurred_at"]
     amount = forms.DecimalField(max_digits=18, decimal_places=2, min_value=0.01)
     fee = forms.DecimalField(max_digits=18, decimal_places=2, min_value=0, initial=0)
     label = forms.ChoiceField(choices=Transfer.LABEL_CHOICES)
     narration = forms.CharField(max_length=500, widget=forms.Textarea(attrs={"rows": 3}))
-    idempotency_token = forms.CharField(required=False, widget=forms.HiddenInput())
 
     def __init__(self, *args, user=None, **kwargs):
-        from .services import public_accounts_for_connections
-
         super().__init__(*args, **kwargs)
         accounts = Account.objects.filter(user=user, active=True)
         self.fields["source_account"].queryset = accounts
         self.fields["destination_account"].queryset = accounts
-        self.fields["foreign_destination"].queryset = public_accounts_for_connections(user)
         self.fields["occurred_at"].help_text = (
             f"Time zone: {timezone.get_current_timezone_name()}. Leave blank to use the current time."
         )
 
     def clean(self):
         cleaned = super().clean()
-        if cleaned.get("foreign_transaction"):
-            if not cleaned.get("foreign_destination"):
-                self.add_error("foreign_destination", "Choose a connected user's public account.")
-        elif not cleaned.get("destination_account"):
-            self.add_error("destination_account", "Choose a destination account.")
-        elif cleaned.get("source_account") == cleaned.get("destination_account"):
+        if cleaned.get("source_account") == cleaned.get("destination_account"):
             self.add_error("destination_account", "Choose two different accounts.")
         return cleaned
 
@@ -187,8 +204,6 @@ class TransferForm(forms.Form):
 class LocalTransferEditForm(TransferForm):
     def __init__(self, *args, user=None, transfer, **kwargs):
         super().__init__(*args, user=user, **kwargs)
-        for field in ("foreign_transaction", "foreign_destination", "idempotency_token"):
-            self.fields.pop(field)
         accounts = Account.objects.filter(user=user)
         self.fields["source_account"].queryset = accounts.filter(
             Q(active=True) | Q(pk=transfer.source_account_id)
@@ -199,21 +214,7 @@ class LocalTransferEditForm(TransferForm):
         self.fields["destination_account"].required = True
 
 
-class ConnectionRequestForm(forms.Form):
-    username = forms.CharField(max_length=150, label="Exact username")
-
-
 class TransactionFilterForm(forms.Form):
-    scope = forms.ChoiceField(
-        choices=(
-            ("all", "All transactions"),
-            ("local", "Local transactions"),
-            ("inter_user", "Inter-user transactions"),
-        ),
-        required=False,
-        initial="all",
-        widget=forms.HiddenInput(),
-    )
     start = forms.DateField(required=False, widget=forms.DateInput(attrs={"type": "date"}))
     end = forms.DateField(required=False, widget=forms.DateInput(attrs={"type": "date"}))
     account = forms.ModelChoiceField(queryset=Account.objects.none(), required=False)
