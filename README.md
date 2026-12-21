@@ -258,7 +258,7 @@ Responses:
 - `400`: `name` missing
 - `404`: no confirmed snapshot has the requested name
 
-#### Snapshot detail
+#### Snapshot details
 
 ```http
 GET /api/snapshots/{id}/
