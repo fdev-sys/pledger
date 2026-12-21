@@ -83,44 +83,266 @@ uv run python manage.py close_financial_years
 An authenticated user can download a flat-file ZIP archive from **Settings**.
 The archive contains that user's profile preferences, owners/groups, accounts,
 transactions, attachment data, projects, investments, snapshots and snapshot
-templates. The authenticated password is not exported.
-Restore requires the current password, replaces the account's current Pledger
-data atomically, and preserves the authenticated user's credentials.
-The archive can be restored into a different, newly created Pledger account:
-its current username and password remain unchanged, while the backed-up data
-and relationships become owned by that account.
+templates. Passwords and API keys are not exported.
 
-The same operations are available over HTTP Basic authentication:
+Restore requires the current password, replaces all current Pledger account data
+atomically, and preserves the authenticated user's username, password, and API
+keys. The archive can also be restored into another, newly created account: the
+restored records become owned by the target account and the target credentials
+remain unchanged. Archives are integrity-checked and signed.
 
-- `GET /api/account/backup/` downloads the archive.
-- `POST /api/account/restore/` accepts a multipart field named `backup` and
-  replaces the authenticated account's data.
+## API reference
 
-API keys can be created, expired, listed, and revoked under **Settings**. Send a
-key as `Authorization: Bearer <key>`. Keys are stored as hashes and the complete
-secret is displayed only once. Existing backup and restore endpoints accept
-either Bearer keys or HTTP Basic credentials.
+Base URL examples below use `https://pledger.example`; replace it with the
+deployed Pledger origin. Use the API only over HTTPS.
 
-Snapshot endpoints:
+### API-key management
 
-- `GET /api/snapshots/` lists the user's snapshots. Optional `name`,
-  `confirmed=true`, and `limit` (1-100) filters are supported.
-- `GET /api/snapshots/latest-confirmed/?name=Month%20end` returns the newest
-  confirmed snapshot with that exact name (case-insensitive), including frozen
-  entries and justifications.
-- `GET /api/snapshots/<id>/` returns one snapshot with entries and
-  justifications.
+Create and revoke API keys in **Settings**. Each key has a name and an expiry
+time, and at most 20 keys can be active for an account. The complete key is shown
+only once at creation time; Pledger stores only its SHA-256 hash. A key stops
+authenticating after it expires or is revoked. Successful API requests update
+the key's `last_used_at` value.
 
-Amounts are JSON strings to preserve decimal precision. Snapshot names are
-unique only as filters here; multiple snapshots with the same name are ordered
-newest first. No API key is included in a backup, and restoring does not change
-the current account's credentials or API keys.
+Send the key in every API request:
 
-Use these endpoints only over HTTPS. `ACCOUNT_BACKUP_MAX_BYTES` defaults to 250
-MiB and can be raised for larger accounts. Archives are signed using
-`ACCOUNT_BACKUP_SECRET` (the Django `SECRET_KEY` by default), so keep that stable
-to restore previously downloaded backups. The archive signature prevents a user
-from editing backup records before restore.
+```http
+Authorization: Bearer plg_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+```
+
+For compatibility, backup endpoints also accept HTTP Basic authentication:
+
+```http
+Authorization: Basic base64(username:password)
+```
+
+All endpoints support the same Bearer authentication. No session cookies are
+required. Missing, malformed, expired, revoked, or otherwise invalid credentials
+return:
+
+```http
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer realm="Pledger API", Basic realm="Pledger API"
+Content-Type: application/json
+
+{"error":"A valid Pledger API key or username and password is required."}
+```
+
+### Snapshots
+
+Monetary values are returned as JSON strings to preserve exact decimal
+precision. Timestamps use ISO 8601. Snapshot and entry IDs are only meaningful
+within the current database. Names may repeat, so name-based results are ordered
+by capture time descending. A snapshot is confirmed when it has a previous
+snapshot and each non-zero ledger/investment difference is exactly justified.
+
+#### List snapshots
+
+```http
+GET /api/snapshots/
+```
+
+Query parameters:
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `name` | omitted | Exact snapshot name, matched case-insensitively |
+| `confirmed` | `false` | When `true`, return only confirmed snapshots |
+| `limit` | `50` | Number of results; clamped to 1-100 |
+
+Example:
+
+```bash
+curl --fail-with-body \
+  -H "Authorization: Bearer $PLEDGER_API_KEY" \
+  "https://pledger.example/api/snapshots/?name=Month%20end&confirmed=true&limit=10"
+```
+
+Successful response:
+
+```json
+{
+  "count": 1,
+  "snapshots": [
+    {
+      "id": 42,
+      "name": "Month end",
+      "captured_at": "2026-12-21T12:00:00+00:00",
+      "confirmed": true,
+      "notes": "December close",
+      "previous_snapshot_id": 39,
+      "ledger_net_value": "125000.00",
+      "investment_value": "50000.00",
+      "project_value": "10000.00",
+      "net_position": "185000.00",
+      "ledger_difference": "5000.00",
+      "investment_difference": "2500.00",
+      "net_difference": "7500.00"
+    }
+  ]
+}
+```
+
+The list endpoint returns snapshot summaries, without entries or
+justifications. A malformed `limit` returns `400`.
+
+#### Latest confirmed snapshot by name
+
+```http
+GET /api/snapshots/latest-confirmed/?name=Month%20end
+```
+
+`name` is required and matched case-insensitively. The newest confirmed snapshot
+with that exact name is returned with full entries and justifications.
+
+```bash
+curl --fail-with-body \
+  -H "Authorization: Bearer $PLEDGER_API_KEY" \
+  "https://pledger.example/api/snapshots/latest-confirmed/?name=Month%20end"
+```
+
+```javascript
+const url = new URL(
+  "/api/snapshots/latest-confirmed/",
+  "https://pledger.example"
+);
+url.searchParams.set("name", "Month end");
+
+const response = await fetch(url, {
+  headers: {
+    Authorization: `Bearer ${PLEDGER_API_KEY}`,
+    Accept: "application/json",
+  },
+});
+const snapshot = await response.json();
+if (!response.ok) throw new Error(snapshot.error || `HTTP ${response.status}`);
+```
+
+The response contains all summary fields above plus:
+
+```json
+{
+  "entries": [
+    {
+      "id": 101,
+      "category": "ledger",
+      "source_id": 7,
+      "parent_name": "Household",
+      "name": "Main bank",
+      "reference": "BANK",
+      "account_type": "Entity",
+      "status": "Active",
+      "current_value": "125000.00",
+      "previous_value": "120000.00",
+      "difference": "5000.00",
+      "net_contribution": "125000.00",
+      "total_payouts": "0.00",
+      "simple_return": "0.00"
+    }
+  ],
+  "justifications": [
+    {
+      "id": 9,
+      "category": "ledger",
+      "amount": "5000.00",
+      "narration": "Transfer from December income",
+      "created_at": "2026-12-21T12:05:00+00:00"
+    }
+  ]
+}
+```
+
+Responses:
+
+- `200`: confirmed snapshot returned
+- `400`: `name` missing
+- `404`: no confirmed snapshot has the requested name
+
+#### Snapshot detail
+
+```http
+GET /api/snapshots/{id}/
+```
+
+Returns the snapshot summary, entries, and justifications for that authenticated
+user. It returns `404` if the ID does not exist or belongs to another user.
+Snapshot detail does not require the snapshot to be confirmed.
+
+```bash
+curl --fail-with-body \
+  -H "Authorization: Bearer $PLEDGER_API_KEY" \
+  https://pledger.example/api/snapshots/42/
+```
+
+### Account backup
+
+```http
+GET /api/account/backup/
+```
+
+Downloads a signed ZIP archive as `application/zip`, with a
+`Content-Disposition` attachment filename and `Cache-Control: private, no-store`.
+
+```bash
+curl --fail-with-body \
+  -H "Authorization: Bearer $PLEDGER_API_KEY" \
+  -OJ https://pledger.example/api/account/backup/
+```
+
+`ACCOUNT_BACKUP_MAX_BYTES` defaults to 250 MiB. Archives are signed using
+`ACCOUNT_BACKUP_SECRET` (the Django `SECRET_KEY` by default). Keep that secret
+stable to retain compatibility with existing backups.
+
+### Account restore
+
+```http
+POST /api/account/restore/
+Content-Type: multipart/form-data
+```
+
+Send one multipart field named `backup`:
+
+```bash
+curl --fail-with-body \
+  -X POST \
+  -H "Authorization: Bearer $PLEDGER_API_KEY" \
+  -F "backup=@pledger-account.pledger.zip" \
+  https://pledger.example/api/account/restore/
+```
+
+Successful response:
+
+```json
+{
+  "restored": true,
+  "record_count": 154,
+  "captured_at": "2026-12-21T12:00:00+00:00"
+}
+```
+
+Restore is destructive but atomic: the currently authenticated account's
+Pledger data is replaced only after the archive validates. Invalid, tampered,
+oversized, unsupported, or incorrectly signed archives return `400` and leave the
+current data unchanged. The target account's username, password, and API keys
+remain unchanged.
+
+### Error responses and method handling
+
+API validation errors use a JSON object:
+
+```json
+{"error": "Description of the validation failure."}
+```
+
+Common statuses:
+
+| Status | Meaning |
+| --- | --- |
+| `200` | Request completed |
+| `400` | Invalid request or invalid backup archive |
+| `401` | Missing, expired, revoked, or invalid credentials |
+| `404` | Snapshot not found or not visible to this account |
+| `405` | Incorrect HTTP method |
 
 ## Hosting
 
