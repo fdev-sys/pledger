@@ -16,10 +16,13 @@ from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils.http import content_disposition_header
 from django.utils import timezone
+from django.utils.text import slugify
 from django.views.decorators.http import require_POST
 
+from .backups import create_account_backup, restore_account_backup
 from .forms import (
     AccountForm,
+    AccountBackupRestoreForm,
     AttachmentForm,
     ConnectionRequestForm,
     FinancialSnapshotForm,
@@ -1768,4 +1771,53 @@ def preferences(request):
                 reschedule_year_ends(updated)
         messages.success(request, "Settings saved.")
         return redirect("preferences")
-    return render(request, "ledger/settings.html", {"form": form})
+    restore_form = AccountBackupRestoreForm(user=request.user)
+    return render(
+        request,
+        "ledger/settings.html",
+        {"form": form, "restore_form": restore_form},
+    )
+
+
+@login_required
+def account_backup_download(request):
+    try:
+        data = create_account_backup(request.user)
+    except ValidationError as error:
+        for message in error.messages:
+            messages.error(request, message)
+        return redirect("preferences")
+    filename = f"pledger-{slugify(request.user.username) or 'account'}.pledger.zip"
+    response = HttpResponse(data, content_type="application/zip")
+    response["Content-Disposition"] = content_disposition_header(
+        True, filename
+    )
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
+@login_required
+@require_POST
+def account_backup_restore(request):
+    form = AccountBackupRestoreForm(
+        request.POST, request.FILES, user=request.user
+    )
+    if not form.is_valid():
+        for errors in form.errors.values():
+            for error in errors:
+                messages.error(request, error)
+        return redirect("preferences")
+    try:
+        result = restore_account_backup(
+            user=request.user,
+            uploaded_file=form.cleaned_data["backup"],
+        )
+    except ValidationError as error:
+        for message in error.messages:
+            messages.error(request, message)
+        return redirect("preferences")
+    messages.success(
+        request,
+        f"Account restored successfully ({result['record_count']} records).",
+    )
+    return redirect("preferences")

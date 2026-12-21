@@ -2,6 +2,7 @@ from django.contrib.auth import views as auth_views
 from django.urls import path
 
 from . import views
+from . import api
 
 urlpatterns = [
     path("", views.dashboard, name="dashboard"),
@@ -77,4 +78,8 @@ urlpatterns = [
     path("profile/avatar/", views.profile_avatar, name="profile_avatar"),
     path("profile/password/", views.ProfilePasswordChangeView.as_view(), name="password_change"),
     path("settings/", views.preferences, name="preferences"),
+    path("settings/backup/", views.account_backup_download, name="account_backup_download"),
+    path("settings/restore/", views.account_backup_restore, name="account_backup_restore"),
+    path("api/account/backup/", api.account_backup_download_api, name="account_backup_api"),
+    path("api/account/restore/", api.account_backup_restore_api, name="account_restore_api"),
 ]

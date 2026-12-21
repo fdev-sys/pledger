@@ -82,6 +82,28 @@ closings without user activity, configure the hosting scheduler to run regularly
 uv run python manage.py close_financial_years
 ```
 
+## Account backup and restore
+
+An authenticated user can download a flat-file ZIP archive from **Settings**.
+The archive contains that user's profile preferences, owners/groups, accounts,
+transactions, attachment data, projects, investments, snapshots, snapshot
+templates, relevant connections, and both sides of related foreign transfers.
+The authenticated password and other users' unrelated data are not exported.
+Restore requires the current password, replaces the account's current Pledger
+data atomically, and preserves the authenticated user's credentials.
+
+The same operations are available over HTTP Basic authentication:
+
+- `GET /api/account/backup/` downloads the archive.
+- `POST /api/account/restore/` accepts a multipart field named `backup` and
+  replaces the authenticated account's data.
+
+Use these endpoints only over HTTPS. `ACCOUNT_BACKUP_MAX_BYTES` defaults to 250
+MiB and can be raised for larger accounts. Archives are signed using
+`ACCOUNT_BACKUP_SECRET` (the Django `SECRET_KEY` by default), so keep that stable
+to restore previously downloaded backups. The archive signature prevents a user
+from editing shared connection or foreign-transfer records before restore.
+
 ## Hosting
 
 Set `DJANGO_SECRET_KEY`, set `DJANGO_DEBUG=0`, and configure

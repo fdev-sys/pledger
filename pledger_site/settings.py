@@ -28,6 +28,10 @@ SECRET_KEY = os.environ.get(
     'DJANGO_SECRET_KEY',
     'local-development-key-7y2Q9w4R6t8P3n5K1c0VxBzHjLmNaSdF',
 )
+ACCOUNT_BACKUP_SECRET = os.environ.get('ACCOUNT_BACKUP_SECRET') or SECRET_KEY
+ACCOUNT_BACKUP_MAX_BYTES = int(
+    os.environ.get('ACCOUNT_BACKUP_MAX_BYTES', str(250 * 1024 * 1024))
+)
 DEBUG = os.environ.get('DJANGO_DEBUG', '1') == '1'
 ALLOWED_HOSTS = [
     host.strip()

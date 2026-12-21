@@ -1,8 +1,11 @@
 import csv
 import io
+import json
 import os
 import sqlite3
 import tempfile
+import zipfile
+import base64
 from contextlib import closing
 from datetime import datetime, timezone as datetime_timezone
 from decimal import Decimal
@@ -43,7 +46,9 @@ from .models import (
     TransactionBreakdown,
     Transfer,
     UserConnection,
+    UserPreference,
 )
+from .backups import create_account_backup, restore_account_backup
 from .services import (
     add_attachment,
     block_user,
@@ -2538,3 +2543,197 @@ class LegacyImportTests(TestCase):
         self.assertTrue(Transaction.objects.filter(transfer__public_id=transfer_id).exists())
         attachment = TransactionAttachment.objects.get(user=self.user)
         self.assertEqual(bytes(attachment.file_data), b"proof")
+
+
+class AccountBackupTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(
+            "backup-user", password="correct-password", first_name="Before"
+        )
+        ensure_user_setup(self.user)
+        self.cash = Account.objects.get(user=self.user, account_code="CASH")
+        self.cash.opening_deposit = Decimal("250.00")
+        self.cash.save()
+        self.entry = create_transaction(
+            user=self.user,
+            kind=Transaction.DEPOSIT,
+            account=self.cash,
+            amount=Decimal("20.00"),
+            narration="Backed-up receipt",
+        )
+        TransactionAttachment.objects.create(
+            user=self.user,
+            transaction_key=self.entry.public_id,
+            original_name="receipt.txt",
+            stored_name="backup-receipt.txt",
+            mime_type="text/plain",
+            file_size=5,
+            file_data=b"proof",
+        )
+        self.preference = ensure_user_setup(self.user)
+        self.preference.dark_theme = True
+        self.preference.save()
+
+    def upload(self, data, name="account.pledger.zip"):
+        return SimpleUploadedFile(name, data, content_type="application/zip")
+
+    def authorization(self, password="correct-password"):
+        credentials = base64.b64encode(
+            f"{self.user.username}:{password}".encode()
+        ).decode()
+        return f"Basic {credentials}"
+
+    def test_backup_round_trip_replaces_current_data_and_attachment_bytes(self):
+        archive = create_account_backup(self.user)
+        with zipfile.ZipFile(io.BytesIO(archive)) as backup:
+            self.assertEqual(
+                set(backup.namelist()), {"manifest.json", "payload.json"}
+            )
+
+        self.cash.opening_deposit = Decimal("999.00")
+        self.cash.save()
+        Account.objects.create(
+            user=self.user,
+            account_code="NEW",
+            name="Created after backup",
+        )
+        TransactionAttachment.objects.filter(user=self.user).delete()
+        self.user.first_name = "After"
+        self.user.save(update_fields=["first_name"])
+
+        result = restore_account_backup(
+            user=self.user, uploaded_file=self.upload(archive)
+        )
+
+        self.assertGreater(result["record_count"], 0)
+        self.user.refresh_from_db()
+        restored_cash = Account.objects.get(user=self.user, account_code="CASH")
+        self.assertEqual(restored_cash.opening_deposit, Decimal("250.00"))
+        self.assertFalse(Account.objects.filter(user=self.user, account_code="NEW").exists())
+        self.assertEqual(self.user.first_name, "Before")
+        self.assertTrue(self.user.check_password("correct-password"))
+        attachment = TransactionAttachment.objects.get(user=self.user)
+        self.assertEqual(bytes(attachment.file_data), b"proof")
+        self.assertTrue(UserPreference.objects.get(user=self.user).dark_theme)
+
+    def test_restore_recreates_both_sides_of_foreign_transfer(self):
+        other = get_user_model().objects.create_user(
+            "backup-other", password="other-password"
+        )
+        ensure_user_setup(other)
+        connection = UserConnection.objects.create(
+            user_a=self.user,
+            user_b=other,
+            requested_by=other,
+            status=UserConnection.ACCEPTED,
+        )
+        destination = Account.objects.get(user=other, account_code="CASH")
+        destination.is_public = True
+        destination.save()
+        transfer = create_foreign_transfer(
+            user=self.user,
+            source_account=self.cash,
+            destination_account=destination,
+            amount=Decimal("15.00"),
+            narration="Shared transfer",
+        )
+        respond_to_foreign_transfer(transfer=transfer, user=other, accept=True)
+        archive = create_account_backup(self.user)
+
+        transfer_public_id = transfer.public_id
+        Transfer.objects.get(pk=transfer.pk).delete()
+        self.assertFalse(
+            Transaction.objects.filter(transfer__public_id=transfer_public_id).exists()
+        )
+        destination.is_public = False
+        destination.save(update_fields=["is_public"])
+
+        restore_account_backup(user=self.user, uploaded_file=self.upload(archive))
+
+        restored = Transfer.objects.get(public_id=transfer_public_id)
+        self.assertEqual(restored.status, Transfer.ACCEPTED)
+        self.assertEqual(restored.transactions.count(), 2)
+        self.assertTrue(
+            UserConnection.objects.filter(pk=connection.pk).exists()
+            or UserConnection.objects.filter(user_a=self.user, user_b=other).exists()
+        )
+        self.assertTrue(Transaction.objects.filter(user=other, transfer=restored).exists())
+        self.assertTrue(Account.objects.filter(user=other, account_code="CASH").exists())
+
+    def test_invalid_backup_does_not_wipe_current_data(self):
+        current_count = Transaction.objects.filter(user=self.user).count()
+        with self.assertRaises(ValidationError):
+            restore_account_backup(
+                user=self.user,
+                uploaded_file=self.upload(b"not a zip"),
+            )
+        self.assertEqual(Transaction.objects.filter(user=self.user).count(), current_count)
+
+    def test_tampered_manifest_is_rejected(self):
+        archive = create_account_backup(self.user)
+        output = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(archive)) as source:
+            manifest = json.loads(source.read("manifest.json"))
+            manifest["username"] = "some-other-account"
+            with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as target:
+                target.writestr(
+                    "manifest.json",
+                    json.dumps(manifest, sort_keys=True, separators=(",", ":")),
+                )
+                target.writestr("payload.json", source.read("payload.json"))
+
+        with self.assertRaisesMessage(
+            ValidationError, "was not created by this Pledger installation"
+        ):
+            restore_account_backup(
+                user=self.user,
+                uploaded_file=self.upload(output.getvalue()),
+            )
+        self.assertTrue(Account.objects.filter(user=self.user, account_code="CASH").exists())
+
+    def test_web_restore_requires_current_password(self):
+        archive = create_account_backup(self.user)
+        self.client.force_login(self.user)
+        response = self.client.post(
+            reverse("account_backup_restore"),
+            {
+                "backup": self.upload(archive),
+                "password": "wrong-password",
+                "confirm_replace": "on",
+            },
+        )
+        self.assertRedirects(response, reverse("preferences"))
+        self.cash = Account.objects.get(user=self.user, account_code="CASH")
+        self.assertEqual(self.cash.opening_deposit, Decimal("250.00"))
+        messages = list(response.wsgi_request._messages)
+        self.assertTrue(any("current password" in str(message) for message in messages))
+
+    def test_api_download_and_restore_use_basic_credentials(self):
+        response = self.client.get(
+            reverse("account_backup_api"),
+            HTTP_AUTHORIZATION=self.authorization(),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/zip")
+        archive = response.content
+        self.cash.opening_deposit = Decimal("800.00")
+        self.cash.save()
+
+        denied = self.client.post(
+            reverse("account_restore_api"),
+            {"backup": self.upload(archive)},
+            HTTP_AUTHORIZATION=self.authorization("wrong-password"),
+        )
+        self.assertEqual(denied.status_code, 401)
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.opening_deposit, Decimal("800.00"))
+
+        restored = self.client.post(
+            reverse("account_restore_api"),
+            {"backup": self.upload(archive)},
+            HTTP_AUTHORIZATION=self.authorization(),
+        )
+        self.assertEqual(restored.status_code, 200)
+        self.assertTrue(restored.json()["restored"])
+        self.cash = Account.objects.get(user=self.user, account_code="CASH")
+        self.assertEqual(self.cash.opening_deposit, Decimal("250.00"))

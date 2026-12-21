@@ -5,4 +5,18 @@
   <div class="page-heading"><div><h1>Settings</h1><p class="muted">Timezone, ledger display, financial year-end and attachment preferences.</p></div><a class="button secondary" href="{% url 'profile_settings' %}">Profile</a></div>
   <form method="post">{% csrf_token %}{{ form.as_p }}<button type="submit">Save settings</button></form>
 </section>
+<section class="box form-box">
+  <h2>Account backup</h2>
+  <p class="muted">Download all Pledger data associated with this account as one portable archive.</p>
+  <a class="button secondary" href="{% url 'account_backup_download' %}">Download backup</a>
+</section>
+<section class="box form-box">
+  <h2>Restore account</h2>
+  <p class="muted"><strong>Warning:</strong> restore validates and atomically replaces the current account data, including accounts, transactions, attachments, projects, investments, snapshots, preferences, connections and related transfer records. This action cannot be undone.</p>
+  <form method="post" action="{% url 'account_backup_restore' %}" enctype="multipart/form-data">
+    {% csrf_token %}
+    {{ restore_form.as_p }}
+    <button type="submit" class="danger">Replace and restore account</button>
+  </form>
+</section>
 {% endblock %}

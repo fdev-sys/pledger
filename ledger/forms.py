@@ -33,6 +33,31 @@ class RegistrationForm(UserCreationForm):
         fields = ("username", "email")
 
 
+class AccountBackupRestoreForm(forms.Form):
+    backup = forms.FileField(
+        label="Pledger account backup",
+        help_text="Select a .pledger.zip file downloaded from Pledger.",
+    )
+    password = forms.CharField(
+        label="Current password",
+        widget=forms.PasswordInput,
+        help_text="Required to confirm that your current account data should be replaced.",
+    )
+    confirm_replace = forms.BooleanField(
+        label="I understand that all current account data will be permanently replaced",
+    )
+
+    def __init__(self, *args, user=None, **kwargs):
+        self.user = user
+        super().__init__(*args, **kwargs)
+
+    def clean_password(self):
+        password = self.cleaned_data["password"]
+        if self.user is None or not self.user.check_password(password):
+            raise forms.ValidationError("Enter your current password.")
+        return password
+
+
 class OwnerForm(forms.ModelForm):
     class Meta:
         model = AccountOwner
