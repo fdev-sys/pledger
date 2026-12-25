@@ -1,6 +1,6 @@
 {% load static %}
 <!doctype html>
-<html lang="en" data-theme="{% if request.user.is_authenticated and request.user.ledger_preference.dark_theme %}dark{% else %}light{% endif %}">
+<html lang="en" data-design-theme="{% if request.user.is_authenticated %}{{ request.user.ledger_preference.theme }}{% else %}default{% endif %}" data-theme="{% if request.user.is_authenticated and request.user.ledger_preference.dark_theme %}dark{% else %}light{% endif %}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -41,7 +41,7 @@
       <header class="topbar">
         <a class="mobile-brand brand" href="{% url 'dashboard' %}">Pledger</a>
         <span class="topbar-path">Accounting workspace</span>
-        <span class="topbar-status">SQLite</span>
+        <span class="topbar-status">{{ git_commit_label }}</span>
       </header>
   {% else %}
   <header class="site-header auth-header">

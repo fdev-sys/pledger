@@ -24,8 +24,8 @@
       <tbody>
       {% for account in accounts %}
         <tr>
-          <td><a href="{% url 'account_detail' account.id %}">{{ account.account_code }}</a></td>
-          <td><a href="{% url 'account_detail' account.id %}">{{ account.name }}</a></td>
+          <td><a class="account-link" href="{% url 'account_detail' account.id %}">{{ account.account_code }}</a></td>
+          <td><a class="account-link" href="{% url 'account_detail' account.id %}">{{ account.name }}</a></td>
           <td>{{ account.account_type }}</td>
           <td>{{ account.owner|default:"-" }}</td>
           <td>{{ account.group|default:"-" }}</td>

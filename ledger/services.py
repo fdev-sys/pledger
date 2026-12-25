@@ -2,6 +2,7 @@ import mimetypes
 import re
 import secrets
 import string
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -522,9 +523,16 @@ def filtered_transactions(user, filters):
     if label:
         queryset = queryset.filter(label=label)
     if start:
-        queryset = queryset.filter(occurred_at__date__gte=start)
+        start_at = timezone.make_aware(
+            datetime.combine(start, time.min), timezone.get_current_timezone()
+        )
+        queryset = queryset.filter(occurred_at__gte=start_at)
     if end:
-        queryset = queryset.filter(occurred_at__date__lte=end)
+        end_exclusive = timezone.make_aware(
+            datetime.combine(end + timedelta(days=1), time.min),
+            timezone.get_current_timezone(),
+        )
+        queryset = queryset.filter(occurred_at__lt=end_exclusive)
     if search:
         queryset = queryset.filter(
             Q(public_id__icontains=search)

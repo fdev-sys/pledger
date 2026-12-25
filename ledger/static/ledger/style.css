@@ -200,6 +200,8 @@ h3 { font-size: 14px; }
 .summary-grid .box span { display: block; color: var(--muted); font-size: 12px; font-weight: 600; }
 .summary-grid .box strong { display: block; margin-top: 10px; font: 500 24px/1.2 "IBM Plex Mono", monospace; }
 .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 6px; }
+.account-link { color: var(--accent); font-weight: 600; text-decoration: none; }
+.account-link:hover { text-decoration: none; }
 .account-ledger { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 @media (max-width: 800px) {
   .account-ledger { grid-template-columns: 1fr; }
@@ -352,4 +354,194 @@ nav a.active .nav-mark { border-color: var(--accent); background: var(--accent);
   .summary-grid, .project-grid { grid-template-columns: 1fr; }
   .box, .auth-box { padding: 14px; }
   nav a { padding: 7px; }
+}
+
+/* SAP Fiori-inspired application shell. */
+html[data-design-theme="fiori"] {
+  --background: #f5f6f7;
+  --surface: #ffffff;
+  --surface-raised: #fafbfc;
+  --surface-muted: #f2f5f8;
+  --text: #1d2d3e;
+  --muted: #556b82;
+  --border: #d9e1e8;
+  --border-strong: #8996a3;
+  --control: #ffffff;
+  --accent: #0070f2;
+  --accent-foreground: #ffffff;
+  --accent-soft: #e8f2ff;
+  --danger: #bb0000;
+  --danger-soft: #fff0f0;
+  --success: #107e3e;
+  --success-soft: #ebf8ef;
+  --focus: rgba(0, 112, 242, 0.22);
+  --shadow: 0 1px 3px rgba(29, 45, 62, 0.12);
+}
+html[data-design-theme="fiori"][data-theme="dark"] {
+  color-scheme: dark;
+  --background: #0f1b26;
+  --surface: #192a38;
+  --surface-raised: #203645;
+  --surface-muted: #243e50;
+  --text: #f5f7fa;
+  --muted: #b8c5d1;
+  --border: #395063;
+  --border-strong: #71879a;
+  --control: #142532;
+  --accent: #4db1ff;
+  --accent-foreground: #0b1f2a;
+  --accent-soft: #1b4968;
+  --danger: #ff8888;
+  --danger-soft: #4b2428;
+  --success: #91d5aa;
+  --success-soft: #1d4931;
+  --focus: rgba(77, 177, 255, 0.28);
+  --shadow: 0 1px 4px rgba(0, 0, 0, 0.32);
+}
+html[data-design-theme="fiori"] body {
+  font-family: "72", "Segoe UI", Arial, sans-serif;
+  font-size: 14px;
+}
+html[data-design-theme="fiori"] body::before { display: none; }
+html[data-design-theme="fiori"] .app-shell { grid-template-columns: 248px minmax(0, 1fr); }
+html[data-design-theme="fiori"] .sidebar {
+  width: 248px;
+  border-right: 0;
+  background: #354a5f;
+  color: #ffffff;
+  padding: 0 0 12px;
+  box-shadow: 0 0 1px rgba(0, 0, 0, 0.35);
+}
+html[data-design-theme="fiori"] .sidebar .brand {
+  height: 56px;
+  display: flex;
+  padding: 0 20px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+html[data-design-theme="fiori"] .brand::before {
+  border: 0;
+  border-radius: 50%;
+  background: #0070f2;
+  color: #ffffff;
+  font-family: inherit;
+}
+html[data-design-theme="fiori"] .sidebar nav { padding: 10px 8px; }
+html[data-design-theme="fiori"] .sidebar nav a {
+  min-height: 40px;
+  border-radius: 4px;
+  color: #e5edf5;
+}
+html[data-design-theme="fiori"] .sidebar nav a:hover,
+html[data-design-theme="fiori"] .sidebar nav a.active {
+  background: #425a70;
+  color: #ffffff;
+}
+html[data-design-theme="fiori"] .sidebar nav a.active {
+  box-shadow: inset 3px 0 #00a2ff;
+}
+html[data-design-theme="fiori"] .nav-label { color: #b8c6d2; }
+html[data-design-theme="fiori"] .nav-mark {
+  border: 0;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  font-family: inherit;
+}
+html[data-design-theme="fiori"] nav a.active .nav-mark {
+  background: #0070f2;
+  color: #ffffff;
+}
+html[data-design-theme="fiori"] .sidebar-user {
+  border-top-color: rgba(255, 255, 255, 0.18);
+  margin: 0 12px;
+  padding-top: 14px;
+}
+html[data-design-theme="fiori"] .sidebar-user .user-details,
+html[data-design-theme="fiori"] .sidebar-user .link-button,
+html[data-design-theme="fiori"] .sidebar-user .user-details span { color: #ffffff; }
+html[data-design-theme="fiori"] .user-avatar {
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  background: #0070f2;
+  color: #ffffff;
+  font-family: inherit;
+}
+html[data-design-theme="fiori"] .workspace { background: var(--background); }
+html[data-design-theme="fiori"] .topbar {
+  height: 56px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(29, 45, 62, 0.08);
+  backdrop-filter: none;
+}
+html[data-design-theme="fiori"] .topbar-path { color: var(--text); font-weight: 600; }
+html[data-design-theme="fiori"] .topbar-status {
+  border-color: #b5d9ff;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: inherit;
+  font-weight: 600;
+}
+html[data-design-theme="fiori"] .workspace main { padding: 28px 24px 56px; }
+html[data-design-theme="fiori"] h1 {
+  color: var(--text);
+  font-size: 24px;
+  font-weight: 400;
+}
+html[data-design-theme="fiori"] h2 { font-weight: 600; }
+html[data-design-theme="fiori"] .box,
+html[data-design-theme="fiori"] .auth-box,
+html[data-design-theme="fiori"] .message {
+  border-radius: 4px;
+  box-shadow: var(--shadow);
+}
+html[data-design-theme="fiori"] button,
+html[data-design-theme="fiori"] .button {
+  min-height: 36px;
+  border-radius: 4px;
+  box-shadow: none;
+  font-weight: 600;
+}
+html[data-design-theme="fiori"] button.secondary,
+html[data-design-theme="fiori"] .button.secondary { box-shadow: none; }
+html[data-design-theme="fiori"] input,
+html[data-design-theme="fiori"] select,
+html[data-design-theme="fiori"] textarea {
+  border-radius: 2px;
+  box-shadow: none;
+}
+html[data-design-theme="fiori"] .table-wrap { border-radius: 3px; }
+html[data-design-theme="fiori"] th {
+  background: var(--surface-muted);
+  color: var(--text);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+html[data-design-theme="fiori"] tbody tr:hover td { background: var(--accent-soft); }
+html[data-design-theme="fiori"] .badge { border-radius: 4px; }
+html[data-design-theme="fiori"] .summary-grid .box strong,
+html[data-design-theme="fiori"] .project-metrics strong {
+  font-family: "72", "Segoe UI", Arial, sans-serif;
+  font-weight: 600;
+}
+html[data-design-theme="fiori"] .filter-form { background: var(--surface); }
+html[data-design-theme="fiori"] .segmented-control { border-radius: 3px; }
+html[data-design-theme="fiori"] .segmented-control a { border-radius: 2px; }
+
+@media (max-width: 1080px) {
+  html[data-design-theme="fiori"] .app-shell { grid-template-columns: 216px minmax(0, 1fr); }
+  html[data-design-theme="fiori"] .sidebar { width: 216px; }
+}
+@media (max-width: 800px) {
+  html[data-design-theme="fiori"] .app-shell { display: block; }
+  html[data-design-theme="fiori"] .sidebar {
+    width: auto;
+    background: #354a5f;
+    padding: 8px 10px;
+  }
+  html[data-design-theme="fiori"] .sidebar nav { padding: 0; }
+  html[data-design-theme="fiori"] .sidebar nav a { min-height: 34px; }
+  html[data-design-theme="fiori"] .workspace main { padding: 22px 14px 48px; }
+  html[data-design-theme="fiori"] .topbar-status { max-width: 56vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }

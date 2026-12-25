@@ -825,9 +825,17 @@ class FinancialSnapshotEntry(models.Model):
 
 
 class UserPreference(models.Model):
+    DEFAULT_THEME = "default"
+    FIORI_THEME = "fiori"
+    THEME_CHOICES = (
+        (DEFAULT_THEME, "Default"),
+        (FIORI_THEME, "SAP Fiori"),
+    )
+
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL, related_name="ledger_preference", on_delete=models.CASCADE
     )
+    theme = models.CharField(max_length=10, choices=THEME_CHOICES, default=DEFAULT_THEME)
     dark_theme = models.BooleanField(default=False)
     attachment_limit_bytes = models.PositiveIntegerField(default=10 * 1024 * 1024)
     avatar_data = models.BinaryField(null=True, blank=True)

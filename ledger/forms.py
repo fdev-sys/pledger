@@ -661,10 +661,12 @@ class PreferenceForm(forms.ModelForm):
     class Meta:
         model = UserPreference
         fields = (
-            "dark_theme", "year_end_month", "year_end_day",
+            "theme", "dark_theme", "year_end_month", "year_end_day",
             "year_end_timezone",
         )
         labels = {
+            "theme": "Appearance",
+            "dark_theme": "Use dark colors",
             "year_end_month": "Financial year-end month",
             "year_end_day": "Financial year-end day",
             "year_end_timezone": "Timezone",
@@ -676,10 +678,14 @@ class PreferenceForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.fields["theme"].required = False
         if self.instance.pk:
             self.fields["attachment_limit_mb"].initial = (
                 self.instance.attachment_limit_bytes / 1024 / 1024
             )
+
+    def clean_theme(self):
+        return self.cleaned_data.get("theme") or self.instance.theme
 
     def save(self, commit=True):
         instance = super().save(commit=False)

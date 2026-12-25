@@ -50,6 +50,7 @@ from .models import (
     UserPreference,
 )
 from .backups import create_account_backup, restore_account_backup
+from .context_processors import git_commit_label
 from .services import (
     add_attachment,
     create_project_entry,
@@ -459,6 +460,39 @@ class TransactionDateTimeTests(TestCase):
         )
         self.assertEqual(list(filtered.context["transactions"]), [entry])
 
+    def test_start_only_filter_uses_user_timezone_boundaries(self):
+        preference = ensure_user_setup(self.user)
+        preference.year_end_timezone = "Asia/Karachi"
+        preference.save(update_fields=("year_end_timezone",))
+        before_local_start = create_transaction(
+            user=self.user,
+            kind=Transaction.DEPOSIT,
+            account=self.cash,
+            amount=1,
+            narration="Before local start",
+            occurred_at=datetime(
+                2026, 12, 23, 18, 59, tzinfo=datetime_timezone.utc
+            ),
+        )
+        at_local_start = create_transaction(
+            user=self.user,
+            kind=Transaction.DEPOSIT,
+            account=self.cash,
+            amount=1,
+            narration="At local start",
+            occurred_at=datetime(
+                2026, 12, 23, 19, 0, tzinfo=datetime_timezone.utc
+            ),
+        )
+
+        response = self.client.get(
+            reverse("transaction_list"),
+            {"start": "2026-12-24", "end": ""},
+        )
+
+        self.assertEqual(list(response.context["transactions"]), [at_local_start])
+        self.assertNotIn(before_local_start, response.context["transactions"])
+
     def test_edit_date_and_preserve_unmodified_timestamp_precision(self):
         original_time = datetime(2021, 7, 8, 9, 10, 11, 123456, tzinfo=datetime_timezone.utc)
         entry = create_transaction(
@@ -710,6 +744,29 @@ class TransactionEditingTests(TestCase):
         self.cash = Account.objects.get(user=self.user, account_code="CASH")
         self.bank = Account.objects.create(user=self.user, account_code="BANK", name="Bank")
         self.client.force_login(self.user)
+
+    def test_user_can_persist_and_render_fiori_theme(self):
+        response = self.client.post(reverse("preferences"), {
+            "theme": UserPreference.FIORI_THEME,
+            "dark_theme": "on",
+            "attachment_limit_mb": "10",
+            "year_end_month": "12",
+            "year_end_day": "31",
+            "year_end_timezone": "UTC",
+        })
+        self.assertRedirects(response, reverse("preferences"), fetch_redirect_response=False)
+        preference = UserPreference.objects.get(user=self.user)
+        self.assertEqual(preference.theme, UserPreference.FIORI_THEME)
+        self.assertTrue(preference.dark_theme)
+        page = self.client.get(reverse("preferences"))
+        self.assertContains(page, 'data-design-theme="fiori"', html=False)
+        self.assertContains(page, 'data-theme="dark"', html=False)
+        self.assertContains(page, "SAP Fiori")
+        self.assertContains(page, git_commit_label())
+
+    def test_account_links_are_not_underlined(self):
+        page = self.client.get(reverse("account_list"))
+        self.assertContains(page, 'class="account-link"')
 
     def test_subtransactions_are_available_in_transaction_edit_menu(self):
         entry = create_transaction(
