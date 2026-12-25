@@ -8,9 +8,10 @@
 <div class="segmented-control" aria-label="Account status">
   <a class="{% if active_status == 'active' %}active{% endif %}" href="{% url 'account_list' %}?status=active">Active</a>
   <a class="{% if active_status == 'archived' %}active{% endif %}" href="{% url 'account_list' %}?status=archived">Archived</a>
+  <a class="{% if active_status == 'closed' %}active{% endif %}" href="{% url 'account_list' %}?status=closed">Closed</a>
   <a class="{% if active_status == 'all' %}active{% endif %}" href="{% url 'account_list' %}?status=all">All</a>
 </div>
-<section class="box">
+<section class="box compact-toolbar">
   <form method="get" class="actions">
     <input type="hidden" name="status" value="{{ active_status }}">
     <input type="search" name="search" value="{{ search }}" placeholder="Search accounts">
@@ -20,19 +21,19 @@
 <section class="box">
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Code</th><th>Name</th><th>Type</th><th>Owner</th><th>Group</th><th>Balance</th><th>Status</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Code</th><th>Name</th><th>Type</th><th class="desktop-column">Owner</th><th class="desktop-column">Group</th><th>Balance</th><th>Status</th><th>Actions</th></tr></thead>
       <tbody>
       {% for account in accounts %}
         <tr>
           <td><a class="account-link" href="{% url 'account_detail' account.id %}">{{ account.account_code }}</a></td>
           <td><a class="account-link" href="{% url 'account_detail' account.id %}">{{ account.name }}</a></td>
           <td>{{ account.account_type }}</td>
-          <td>{{ account.owner|default:"-" }}</td>
-          <td>{{ account.group|default:"-" }}</td>
+          <td class="desktop-column">{{ account.owner|default:"-" }}</td>
+          <td class="desktop-column">{{ account.group|default:"-" }}</td>
           <td>{{ account.current_balance }}</td>
-          <td>{% if account.active %}Active{% else %}Archived{% endif %}</td>
+          <td>{{ account.lifecycle_status }}</td>
           <td>
-            {% if account.active %}<a href="{% url 'account_edit' account.id %}">Edit</a>{% endif %}
+            {% if not account.closed_at %}<a href="{% url 'account_edit' account.id %}">Edit</a>{% else %}<span class="muted">Read-only</span>{% endif %}
           </td>
         </tr>
       {% empty %}<tr><td colspan="8">No {{ active_status }} accounts found.</td></tr>{% endfor %}

@@ -545,3 +545,80 @@ html[data-design-theme="fiori"] .segmented-control a { border-radius: 2px; }
   html[data-design-theme="fiori"] .workspace main { padding: 22px 14px 48px; }
   html[data-design-theme="fiori"] .topbar-status { max-width: 56vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
+
+/* Shared density and mobile optimizations for both themes. */
+.box, .auth-box { padding: 16px; margin-bottom: 12px; }
+.page-heading { min-height: 36px; margin-bottom: 14px; }
+.page-heading p { margin: 4px 0 0; }
+.summary-grid { gap: 10px; margin-bottom: 12px; }
+.summary-grid .box { padding: 14px; }
+.summary-grid .box strong { margin-top: 6px; font-size: 21px; }
+h1 { font-size: 24px; }
+h2 { margin-bottom: 10px; font-size: 15px; }
+.table-wrap { scrollbar-width: thin; }
+th, td { padding: 8px 10px; }
+td { font-size: 12.5px; }
+.badge { padding: 2px 6px; }
+form p { margin: 10px 0; }
+.filter-form { gap: 10px 12px; }
+.filter-form p { min-width: 0; }
+.filter-form label { font-size: 12px; }
+.filter-actions { padding-top: 0; }
+.compact-toolbar { padding: 10px 12px; }
+.compact-toolbar input[type="search"] { max-width: 320px; }
+.account-meta { margin-top: 0; }
+.profile-preview { margin-bottom: 12px; padding-bottom: 12px; }
+.account-danger-zone { margin-top: 24px; padding-top: 14px; }
+.attachment-list { margin-top: 10px; }
+.segmented-control { margin-bottom: 12px; max-width: 100%; overflow-x: auto; }
+
+@media (max-width: 800px) {
+  main,
+  html[data-design-theme="fiori"] .workspace main { padding: 18px 10px 40px; }
+  .box, .auth-box { padding: 12px; margin-bottom: 10px; border-radius: 5px; }
+  .page-heading { margin-bottom: 12px; gap: 10px; }
+  .page-heading h1,
+  html[data-design-theme="fiori"] h1 { font-size: 22px; }
+  .page-heading .actions { gap: 6px; }
+  button, .button { min-height: 34px; padding: 6px 10px; }
+  .summary-grid, .project-grid { gap: 8px; }
+  .summary-grid .box { padding: 12px; }
+  .summary-grid .box strong { font-size: 19px; }
+  .filter-form { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .filter-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .filter-actions .button, .filter-actions button { min-width: 0; padding-inline: 6px; }
+  form p { margin: 8px 0; }
+  input, select, textarea { min-height: 36px; padding: 7px 9px; }
+  th, td { padding: 7px 8px; }
+  .table-wrap { margin: 0 -2px; }
+  .desktop-column { display: none; }
+  .segmented-control { width: 100%; }
+  .segmented-control a { flex: 1 0 auto; text-align: center; padding-inline: 8px; }
+  .detail-grid { gap: 2px 12px; }
+  .detail-grid p { margin: 8px 0; padding-bottom: 8px; }
+  .account-ledger { gap: 10px; }
+  .account-danger-zone { align-items: stretch; margin-top: 18px; padding-top: 12px; }
+  .account-danger-zone form, .account-danger-zone form button { width: 100%; }
+  .sidebar {
+    padding: 6px 8px;
+    scrollbar-width: none;
+  }
+  .sidebar nav a { font-size: 12px; padding: 7px 8px; }
+  .topbar { height: 44px; padding: 0 10px; }
+  .topbar-status { max-width: 52vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .messages { gap: 6px; margin-bottom: 10px; }
+  .message { padding: 8px 10px; }
+}
+
+@media (max-width: 480px) {
+  .summary-grid, .project-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .project-grid .empty-state { grid-column: 1 / -1; }
+  .page-heading .actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .page-heading .actions > :only-child { grid-column: 1 / -1; }
+  .filter-form { grid-template-columns: 1fr 1fr; }
+  .filter-form p:nth-last-of-type(1) { grid-column: 1 / -1; }
+  .compact-toolbar .actions { display: grid; grid-template-columns: 1fr auto; width: 100%; }
+  .compact-toolbar input[type="search"] { max-width: none; min-width: 0; }
+  .profile-preview { align-items: flex-start; }
+  .snapshot-comparison-note { padding: 10px; }
+}

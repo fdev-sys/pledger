@@ -4,7 +4,7 @@
 <div class="page-heading">
   <h1>Transaction {% if entry.transfer %}{{ entry.transfer.public_id }}{% else %}{{ entry.public_id }}{% endif %}</h1>
   <div class="actions">
-    {% if not entry.closing_boundary and not project_funding %}<a class="button secondary" href="{% url 'transaction_edit' entry.id %}">Edit</a>{% endif %}
+    {% if can_modify_transaction and not entry.closing_boundary and not project_funding %}<a class="button secondary" href="{% url 'transaction_edit' entry.id %}">Edit</a>{% endif %}
     <a href="{% url 'transaction_list' %}">Back to transactions</a>
   </div>
 </div>
@@ -58,5 +58,5 @@
   </li>{% empty %}<li>No attachments.</li>{% endfor %}
   </ul>
 </section>
-{% if not entry.closing_boundary %}<form method="post" action="{% url 'transaction_delete' entry.id %}">{% csrf_token %}<button class="danger" type="submit">Delete {% if entry.transfer %}transfer{% else %}transaction{% endif %}</button></form>{% endif %}
+{% if can_modify_transaction and not entry.closing_boundary %}<form method="post" action="{% url 'transaction_delete' entry.id %}">{% csrf_token %}<button class="danger" type="submit">Delete {% if entry.transfer %}transfer{% else %}transaction{% endif %}</button></form>{% endif %}
 {% endblock %}

@@ -82,7 +82,10 @@ def process_account_year_ends(account_id, now=None):
 def process_due_year_ends(user=None, now=None):
     now = now or timezone.now()
     accounts = Account.objects.filter(
-        annual_reset=True, next_year_end_closing__lte=now
+        annual_reset=True,
+        active=True,
+        closed_at__isnull=True,
+        next_year_end_closing__lte=now,
     )
     if user is not None:
         accounts = accounts.filter(user=user)

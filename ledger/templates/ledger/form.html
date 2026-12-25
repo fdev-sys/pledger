@@ -5,7 +5,7 @@
   <h1>{{ title }}</h1>
   <form method="post">
     {% csrf_token %}
-    {{ form.as_p }}
+    {% if not account or account.active %}{{ form.as_p }}{% endif %}
     {% if breakdown_formset %}
       <fieldset class="breakdown-formset">
         <legend>Subtransactions</legend>
@@ -26,20 +26,45 @@
         {% endfor %}
       </fieldset>
     {% endif %}
-    <div class="actions">
-      <button type="submit">Save</button>
-      <button class="secondary" type="button" onclick="history.back()">Cancel</button>
-    </div>
+    {% if not account or account.active %}
+      <div class="actions">
+        <button type="submit">Save</button>
+        <button class="secondary" type="button" onclick="history.back()">Cancel</button>
+      </div>
+    {% else %}
+      <p class="muted">This archived account is read-only. Unarchive it before editing or closing it.</p>
+    {% endif %}
   </form>
-  {% if account and not account.protected %}
+  {% if account and account.active and not account.protected %}
     <div class="account-danger-zone">
       <div>
         <h2>Archive account</h2>
-        <p class="muted">Archived accounts remain in history but are hidden from active workflows.</p>
+        <p class="muted">Remains visible in history; unavailable for new activity.</p>
       </div>
       <form method="post" action="{% url 'account_archive' account.id %}">
         {% csrf_token %}
         <button class="danger" type="submit">Archive account</button>
+      </form>
+    </div>
+    <div class="account-danger-zone">
+      <div>
+        <h2>Close account</h2>
+        <p class="muted">Closing is permanent and requires a zero account balance.</p>
+      </div>
+      <form method="post" action="{% url 'account_close' account.id %}">
+        {% csrf_token %}
+        <button class="danger" type="submit">Close account</button>
+      </form>
+    </div>
+  {% elif account and not account.active and not account.closed_at %}
+    <div class="account-danger-zone">
+      <div>
+        <h2>Unarchive account</h2>
+        <p class="muted">Required before editing or closing.</p>
+      </div>
+      <form method="post" action="{% url 'account_archive' account.id %}">
+        {% csrf_token %}
+        <button class="secondary" type="submit">Unarchive account</button>
       </form>
     </div>
   {% endif %}

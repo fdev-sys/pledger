@@ -76,6 +76,7 @@ class Account(models.Model):
     owner = models.ForeignKey(AccountOwner, null=True, blank=True, on_delete=models.PROTECT)
     group = models.ForeignKey(AccountGroup, null=True, blank=True, on_delete=models.PROTECT)
     active = models.BooleanField(default=True)
+    closed_at = models.DateTimeField(null=True, blank=True, editable=False)
     protected = models.BooleanField(default=False)
     annual_reset = models.BooleanField(
         default=False, verbose_name="Reset balance at financial year-end"
@@ -101,6 +102,8 @@ class Account(models.Model):
                 raise ValidationError("The account group must belong to the same user.")
             if self.owner_id != self.group.owner_id:
                 raise ValidationError("The account group must belong to the selected owner.")
+        if self.closed_at and self.active:
+            raise ValidationError("Closed accounts cannot be active.")
 
     def save(self, *args, **kwargs):
         from .year_end import next_year_end, recalculate_closings
@@ -110,6 +113,12 @@ class Account(models.Model):
             previous = None
             if self.pk:
                 previous = Account.objects.select_for_update().filter(pk=self.pk).first()
+                if (
+                    previous
+                    and previous.closed_at
+                    and self.closed_at != previous.closed_at
+                ):
+                    raise ValidationError("Closed accounts cannot be reopened or altered.")
             was_enabled = previous.annual_reset if previous else False
             if self.annual_reset and not was_enabled:
                 preference, _ = UserPreference.objects.get_or_create(user=self.user)
@@ -149,6 +158,20 @@ class Account(models.Model):
 
     def __str__(self):
         return f"{self.account_code} - {self.name}"
+
+    @property
+    def is_closed(self):
+        return self.closed_at is not None
+
+    @property
+    def lifecycle_status(self):
+        if self.is_closed:
+            return "Closed"
+        return "Active" if self.active else "Archived"
+
+    @property
+    def accepts_transactions(self):
+        return self.active and not self.is_closed
 
 
 class Transfer(models.Model):
@@ -190,6 +213,11 @@ class Transfer(models.Model):
             or self.destination_account.user_id != self.user_id
         ):
             raise ValidationError("Both accounts must belong to the same user.")
+        if (
+            not self.source_account.accepts_transactions
+            or not self.destination_account.accepts_transactions
+        ):
+            raise ValidationError("Archived or closed accounts cannot be used in transfers.")
 
     def __str__(self):
         return f"{self.public_id}: {self.narration}"
@@ -232,6 +260,10 @@ class Transaction(models.Model):
             raise ValidationError("Transaction fee cannot be negative.")
         if self.account.user_id != self.user_id:
             raise ValidationError("The account must belong to the same user.")
+        if not self.account.accepts_transactions:
+            raise ValidationError(
+                f"{self.account.lifecycle_status} accounts cannot receive transactions."
+            )
         if self.transfer_id and self.account_id not in (
             self.transfer.source_account_id,
             self.transfer.destination_account_id,
@@ -316,6 +348,10 @@ class TransactionBreakdown(models.Model):
             return
         if not self.transaction_id:
             return
+        if not self.transaction.account.accepts_transactions:
+            raise ValidationError(
+                f"{self.transaction.account.lifecycle_status} accounts cannot be changed."
+            )
         if self.transaction.closing_boundary:
             raise ValidationError("Subtransactions are not allowed on year-end closings.")
         if (

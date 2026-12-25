@@ -17,22 +17,21 @@
 </section>
 <section class="box">
   <div class="table-wrap"><table>
-    <thead><tr><th>Date</th><th>ID</th><th>Account</th><th>Counterparty</th><th>Type</th><th>Label</th><th>Narration</th><th>Amount</th><th>Actions</th></tr></thead>
+    <thead><tr><th>Date</th><th>ID</th><th>Account</th><th>Type</th><th class="desktop-column">Label</th><th>Narration</th><th>Amount</th><th>Actions</th></tr></thead>
     <tbody>
     {% for entry in transactions %}<tr>
       <td>{{ entry.occurred_at|date:"Y-m-d H:i" }}</td>
       <td><a href="{% url 'transaction_detail' entry.id %}">{% if entry.transfer %}{{ entry.transfer.public_id }}{% else %}{{ entry.public_id }}{% endif %}</a></td>
       <td>{% if entry.transfer %}{{ entry.transfer.source_account }} &rarr; {{ entry.transfer.destination_account }}{% else %}{{ entry.account }}{% endif %}</td>
-      <td>{% if entry.transfer %}{{ entry.transfer.source_account }} / {{ entry.transfer.destination_account }}{% else %}-{% endif %}</td>
       <td>
         {% if entry.closing_boundary %}<span class="badge badge-muted">Year-end closing</span>
         {% elif entry.transfer %}<span class="badge badge-muted">Local transfer</span>
         {% else %}{{ entry.display_kind }}{% endif %}
       </td>
-      <td>{{ entry.label }}</td><td>{{ entry.narration }}</td>
+      <td class="desktop-column">{{ entry.label }}</td><td>{{ entry.narration }}</td>
       <td>{% if entry.transfer %}{{ entry.amount }}{% else %}{{ entry.signed_amount }}{% endif %}</td>
-      <td>{% if not entry.closing_boundary and not entry.project_funding %}<a href="{% url 'transaction_edit' entry.id %}">Edit</a>{% else %}&mdash;{% endif %}</td>
-    </tr>{% empty %}<tr><td colspan="9">No matching transactions.</td></tr>{% endfor %}
+      <td>{% if not entry.closing_boundary and not entry.project_funding %}{% if entry.transfer %}{% if entry.transfer.source_account.accepts_transactions and entry.transfer.destination_account.accepts_transactions %}<a href="{% url 'transaction_edit' entry.id %}">Edit</a>{% else %}&mdash;{% endif %}{% elif entry.account.accepts_transactions %}<a href="{% url 'transaction_edit' entry.id %}">Edit</a>{% else %}&mdash;{% endif %}{% else %}&mdash;{% endif %}</td>
+    </tr>{% empty %}<tr><td colspan="8">No matching transactions.</td></tr>{% endfor %}
     </tbody>
   </table></div>
 </section>

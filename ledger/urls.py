@@ -49,6 +49,7 @@ urlpatterns = [
     path("accounts/<int:account_id>/export.csv", views.account_export, name="account_export"),
     path("accounts/<int:account_id>/edit/", views.account_edit, name="account_edit"),
     path("accounts/<int:account_id>/archive/", views.account_archive, name="account_archive"),
+    path("accounts/<int:account_id>/close/", views.account_close, name="account_close"),
     path("hierarchy/", views.hierarchy, name="hierarchy"),
     path("owners/create/", views.owner_create, name="owner_create"),
     path("owners/<int:owner_id>/edit/", views.owner_edit, name="owner_edit"),

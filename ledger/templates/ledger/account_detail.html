@@ -2,13 +2,18 @@
 {% block title %}{{ account.name }} | Pledger{% endblock %}
 {% block content %}
 <div class="page-heading">
-  <div><h1>{{ account.name }}</h1><p class="muted">{{ account.account_code }} · {% if account.active %}Active{% else %}Archived{% endif %}</p></div>
-  <div class="actions"><a class="button" href="{% url 'account_export' account.id %}">Export T-account CSV</a>{% if account.active %}<a class="button secondary" href="{% url 'account_edit' account.id %}">Edit account</a>{% endif %}<a href="{% url 'account_list' %}">Back to accounts</a></div>
+  <div><h1>{{ account.name }}</h1><p class="muted">{{ account.account_code }} · {{ account.lifecycle_status }}{% if account.closed_at %} · Closed {{ account.closed_at|date:"Y-m-d H:i" }}{% endif %}</p></div>
+  <div class="actions">
+    <a class="button" href="{% url 'account_export' account.id %}">Export T-account CSV</a>
+    {% if not account.closed_at %}
+      <a class="button secondary" href="{% url 'account_edit' account.id %}">Edit account</a>
+    {% endif %}
+    <a href="{% url 'account_list' %}">Back to accounts</a>
+  </div>
 </div>
 <section class="box">
-  <p>
-    <strong>Account:</strong> {{ account.name }} ({{ account.account_code }})
-    · <strong>Type:</strong> {{ account.account_type }}
+  <p class="account-meta">
+    <strong>{{ account.account_type }}</strong>
     {% if account.owner %} · <strong>Owner:</strong> {{ account.owner }}{% endif %}
     {% if account.group %} · <strong>Group:</strong> {{ account.group }}{% endif %}
   </p>

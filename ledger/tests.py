@@ -324,16 +324,121 @@ class LedgerServiceTests(TestCase):
         list_response = self.client.get(reverse("account_list"))
         edit_response = self.client.get(reverse("account_edit", args=(self.bank.id,)))
 
-        self.assertNotContains(list_response, "Archive account")
-        self.assertNotContains(
-            list_response,
-            reverse("account_archive", args=(self.bank.id,)),
-        )
+        self.assertNotContains(list_response, reverse("account_archive", args=(self.bank.id,)))
+        self.assertNotContains(list_response, reverse("account_close", args=(self.bank.id,)))
         self.assertContains(edit_response, "Archive account")
         self.assertContains(
             edit_response,
             reverse("account_archive", args=(self.bank.id,)),
         )
+
+    def test_accounts_can_be_archived_unarchived_and_closed_at_zero_balance(self):
+        self.client.force_login(self.user)
+        archive_url = reverse("account_archive", args=(self.bank.id,))
+        close_url = reverse("account_close", args=(self.bank.id,))
+
+        archived = self.client.post(archive_url)
+        self.assertRedirects(archived, reverse("account_edit", args=(self.bank.id,)))
+        self.bank.refresh_from_db()
+        self.assertFalse(self.bank.active)
+        self.assertEqual(self.bank.lifecycle_status, "Archived")
+        edit_page = self.client.get(reverse("account_edit", args=(self.bank.id,)))
+        self.assertContains(edit_page, "Unarchive account")
+        self.assertNotContains(edit_page, "Close account")
+        blocked_close = self.client.post(close_url, follow=True)
+        self.assertContains(blocked_close, "Unarchive the account before closing it.")
+        self.bank.refresh_from_db()
+        self.assertIsNone(self.bank.closed_at)
+
+        unarchived = self.client.post(archive_url)
+        self.assertRedirects(unarchived, reverse("account_edit", args=(self.bank.id,)))
+        self.bank.refresh_from_db()
+        self.assertTrue(self.bank.active)
+        self.assertContains(
+            self.client.get(reverse("account_edit", args=(self.bank.id,))),
+            "Close account",
+        )
+
+        closed = self.client.post(close_url)
+        self.assertRedirects(closed, reverse("account_detail", args=(self.bank.id,)))
+        self.bank.refresh_from_db()
+        self.assertFalse(self.bank.active)
+        self.assertIsNotNone(self.bank.closed_at)
+        self.assertEqual(self.bank.lifecycle_status, "Closed")
+        self.assertContains(
+            self.client.get(reverse("account_list"), {"status": "closed"}),
+            self.bank.name,
+        )
+        detail = self.client.get(reverse("account_detail", args=(self.bank.id,)))
+        self.assertNotContains(detail, reverse("account_edit", args=(self.bank.id,)))
+        self.assertNotContains(detail, reverse("account_archive", args=(self.bank.id,)))
+        self.assertRedirects(
+            self.client.get(reverse("account_edit", args=(self.bank.id,))),
+            reverse("account_detail", args=(self.bank.id,)),
+        )
+
+        reopened = self.client.post(archive_url)
+        self.assertRedirects(reopened, reverse("account_detail", args=(self.bank.id,)))
+        self.bank.refresh_from_db()
+        self.assertFalse(self.bank.active)
+        self.assertIsNotNone(self.bank.closed_at)
+
+    def test_account_with_nonzero_balance_cannot_be_closed(self):
+        self.client.force_login(self.user)
+        create_transaction(
+            user=self.user,
+            kind=Transaction.DEPOSIT,
+            account=self.bank,
+            amount=Decimal("25.00"),
+            narration="Funds",
+        )
+
+        response = self.client.post(
+            reverse("account_close", args=(self.bank.id,)),
+            follow=True,
+        )
+
+        self.assertContains(
+            response,
+            "The account balance must be zero before it can be closed.",
+        )
+        self.bank.refresh_from_db()
+        self.assertTrue(self.bank.active)
+        self.assertIsNone(self.bank.closed_at)
+
+    def test_archived_and_closed_accounts_reject_financial_interactions(self):
+        self.bank.active = False
+        self.bank.save(update_fields=("active",))
+        with self.assertRaises(ValidationError):
+            create_transaction(
+                user=self.user,
+                kind=Transaction.DEPOSIT,
+                account=self.bank,
+                amount=Decimal("10.00"),
+                narration="Archived deposit",
+            )
+        with self.assertRaises(ValidationError):
+            create_transfer(
+                user=self.user,
+                source_account=self.cash,
+                destination_account=self.bank,
+                amount=Decimal("10.00"),
+                narration="Archived destination",
+            )
+
+        self.bank.active = True
+        self.bank.save(update_fields=("active",))
+        self.client.force_login(self.user)
+        self.client.post(reverse("account_close", args=(self.bank.id,)))
+        self.bank.refresh_from_db()
+        with self.assertRaises(ValidationError):
+            create_transfer(
+                user=self.user,
+                source_account=self.bank,
+                destination_account=self.cash,
+                amount=Decimal("10.00"),
+                narration="Closed source",
+            )
 
     def test_profile_updates_avatar_email_and_password(self):
         self.client.force_login(self.user)
@@ -1076,9 +1181,12 @@ class TransactionEditingTests(TestCase):
         self.cash.active = False
         self.cash.save()
         edit_url = reverse("transaction_edit", args=(entry.id,))
-        self.assertContains(self.client.get(reverse("transaction_list")), edit_url)
-        self.assertContains(self.client.get(reverse("transaction_detail", args=(entry.id,))), edit_url)
-        self.assertContains(self.client.get(edit_url), 'selected')
+        self.assertNotContains(self.client.get(reverse("transaction_list")), edit_url)
+        self.assertNotContains(self.client.get(reverse("transaction_detail", args=(entry.id,))), edit_url)
+        blocked = self.client.get(edit_url)
+        self.assertRedirects(blocked, reverse("transaction_detail", args=(entry.id,)))
+        self.cash.active = True
+        self.cash.save(update_fields=("active",))
         response = self.client.post(edit_url, {
             "kind": Transaction.WITHDRAWAL, "account": self.cash.id, "amount": "25",
             "fee": "2", "label": "expense", "narration": "Corrected",
@@ -1106,10 +1214,14 @@ class TransactionEditingTests(TestCase):
         self.bank.active = False
         self.bank.save()
         edit_url = reverse("transaction_edit", args=(deposit.id,))
-        self.assertContains(
+        self.assertNotContains(
             self.client.get(reverse("transaction_list"), {"account": self.bank.id}), edit_url
         )
-        self.assertContains(self.client.get(reverse("transaction_detail", args=(deposit.id,))), edit_url)
+        self.assertNotContains(
+            self.client.get(reverse("transaction_detail", args=(deposit.id,))), edit_url
+        )
+        self.bank.active = True
+        self.bank.save(update_fields=("active",))
         response = self.client.post(edit_url, {
             "source_account": self.cash.id, "destination_account": self.bank.id,
             "amount": "30", "fee": "2", "label": "expense", "narration": "Corrected",

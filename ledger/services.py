@@ -66,6 +66,7 @@ def public_transaction_id(occurred_at):
 def create_transaction(
     *, user, kind, account, amount, narration, fee=0, label="general", occurred_at=None
 ):
+    account = Account.objects.select_for_update().get(pk=account.pk)
     amount = Decimal(str(amount))
     fee = Decimal(str(fee or 0))
     if occurred_at is None:
@@ -91,6 +92,7 @@ def update_transaction(
 ):
     if entry.transfer_id:
         raise ValidationError("Transfer entries cannot be edited independently.")
+    account = Account.objects.select_for_update().get(pk=account.pk)
     entry.kind = kind
     entry.account = account
     entry.amount = Decimal(str(amount))
@@ -108,6 +110,8 @@ def create_transfer(
     *, user, source_account, destination_account, amount, narration, fee=0,
     label="general", occurred_at=None,
 ):
+    source_account = Account.objects.select_for_update().get(pk=source_account.pk)
+    destination_account = Account.objects.select_for_update().get(pk=destination_account.pk)
     amount = Decimal(str(amount))
     fee = Decimal(str(fee or 0))
     if occurred_at is None:
@@ -162,6 +166,8 @@ def update_local_transfer(
     transfer, *, source_account, destination_account, amount, fee, label, narration, occurred_at
 ):
     transfer = Transfer.objects.select_for_update().get(pk=transfer.pk)
+    source_account = Account.objects.select_for_update().get(pk=source_account.pk)
+    destination_account = Account.objects.select_for_update().get(pk=destination_account.pk)
     entries = list(transfer.transactions.select_for_update())
     withdrawals = [entry for entry in entries if entry.kind == Transaction.WITHDRAWAL]
     deposits = [entry for entry in entries if entry.kind == Transaction.DEPOSIT]
@@ -192,6 +198,35 @@ def update_local_transfer(
     for entry in entries:
         entry.save()
     return transfer
+
+
+@transaction.atomic
+def close_account(account):
+    account = Account.objects.select_for_update().get(pk=account.pk)
+    if account.is_closed:
+        raise ValidationError("This account is already closed.")
+    if account.protected:
+        raise ValidationError("Protected accounts cannot be closed.")
+    if not account.active:
+        raise ValidationError("Unarchive the account before closing it.")
+    balance = account.current_balance
+    if balance != 0:
+        raise ValidationError(
+            f"The account balance must be zero before it can be closed. Current balance: {balance:.2f}."
+        )
+    account.active = False
+    account.closed_at = timezone.now()
+    account.annual_reset = False
+    account.next_year_end_closing = None
+    account.save(
+        update_fields=(
+            "active",
+            "closed_at",
+            "annual_reset",
+            "next_year_end_closing",
+        )
+    )
+    return account
 
 
 @transaction.atomic

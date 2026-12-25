@@ -89,6 +89,7 @@ from .services import (
     safe_response_content_type,
     update_transaction,
     update_local_transfer,
+    close_account,
 )
 from .year_end import reschedule_year_ends
 
@@ -635,10 +636,12 @@ def account_list(request):
     status = request.GET.get("status", "active")
     accounts = Account.objects.filter(user=request.user).select_related("owner", "group")
     if status == "archived":
-        accounts = accounts.filter(active=False)
+        accounts = accounts.filter(active=False, closed_at__isnull=True)
+    elif status == "closed":
+        accounts = accounts.filter(closed_at__isnull=False)
     elif status != "all":
         status = "active"
-        accounts = accounts.filter(active=True)
+        accounts = accounts.filter(active=True, closed_at__isnull=True)
     search = request.GET.get("search", "").strip()
     if search:
         accounts = accounts.filter(
@@ -753,7 +756,13 @@ def account_export(request, account_id):
 @login_required
 def account_edit(request, account_id):
     account = get_object_or_404(Account, id=account_id, user=request.user)
+    if account.is_closed:
+        messages.error(request, "Closed accounts are read-only.")
+        return redirect("account_detail", account_id=account.id)
     form = AccountForm(request.POST or None, instance=account, user=request.user)
+    if request.method == "POST" and not account.active:
+        messages.error(request, "Unarchive the account before editing it.")
+        return redirect("account_edit", account_id=account.id)
     if request.method == "POST" and form.is_valid():
         try:
             form.save()
@@ -773,13 +782,31 @@ def account_edit(request, account_id):
 @require_POST
 def account_archive(request, account_id):
     account = get_object_or_404(Account, id=account_id, user=request.user)
-    if account.protected:
+    if account.is_closed:
+        messages.error(request, "Closed accounts cannot be archived or unarchived.")
+        return redirect("account_detail", account_id=account.id)
+    elif account.protected and account.active:
         messages.error(request, "The Cash Account cannot be archived.")
     else:
-        account.active = False
+        account.active = not account.active
         account.save(update_fields=("active",))
-        messages.success(request, "Account archived.")
-    return redirect("account_list")
+        messages.success(
+            request, "Account unarchived." if account.active else "Account archived."
+        )
+    return redirect("account_edit", account_id=account.id)
+
+
+@login_required
+@require_POST
+def account_close(request, account_id):
+    account = get_object_or_404(Account, id=account_id, user=request.user)
+    try:
+        close_account(account)
+    except ValidationError as error:
+        messages.error(request, error.messages[0])
+    else:
+        messages.success(request, "Account closed permanently.")
+    return redirect("account_detail", account_id=account.id)
 
 
 @login_required
@@ -916,6 +943,15 @@ def _subtransaction_entry(entry):
     return entry.transfer.transactions.filter(kind=Transaction.WITHDRAWAL).first()
 
 
+def _transaction_accounts_accept(entry):
+    if entry.transfer_id:
+        return (
+            entry.transfer.source_account.accepts_transactions
+            and entry.transfer.destination_account.accepts_transactions
+        )
+    return entry.account.accepts_transactions
+
+
 @login_required
 def transaction_edit(request, entry_id):
     entry = get_object_or_404(Transaction, id=entry_id, user=request.user)
@@ -924,6 +960,9 @@ def transaction_edit(request, entry_id):
         return redirect("transaction_detail", entry_id=entry.id)
     if entry.transfer_id:
         transfer = entry.transfer
+        if not _transaction_accounts_accept(entry):
+            messages.error(request, "Archived or closed transfer accounts cannot be changed.")
+            return redirect("transaction_detail", entry_id=entry.id)
         if transfer.user_id != request.user.id:
             messages.error(request, "This transfer cannot be edited.")
             return redirect("transaction_detail", entry_id=entry.id)
@@ -950,6 +989,9 @@ def transaction_edit(request, entry_id):
                 messages.success(request, "Transfer updated.")
                 return redirect("transaction_detail", entry_id=entry.id)
         return render(request, "ledger/form.html", {"form": form, "title": "Edit transfer"})
+    if not _transaction_accounts_accept(entry):
+        messages.error(request, f"{entry.account.lifecycle_status} accounts cannot be changed.")
+        return redirect("transaction_detail", entry_id=entry.id)
     if ProjectFunding.objects.filter(source_transaction=entry).exists():
         messages.error(request, "Project funding transactions are managed from the project ledger.")
         return redirect("transaction_detail", entry_id=entry.id)
@@ -1054,6 +1096,7 @@ def transaction_detail(request, entry_id):
     breakdown_remaining = entry.amount - breakdown_total
     can_add_breakdowns = (
         breakdown_entry is not None
+        and _transaction_accounts_accept(entry)
         and not entry.closing_boundary
         and not project_funding
     )
@@ -1109,6 +1152,7 @@ def transaction_detail(request, entry_id):
             "breakdown_remaining": breakdown_remaining,
             "breakdown_form": breakdown_form,
             "can_add_breakdowns": can_add_breakdowns,
+            "can_modify_transaction": _transaction_accounts_accept(entry),
             "preference": preference,
         },
     )
@@ -1123,6 +1167,9 @@ def transaction_breakdown_edit(request, entry_id, breakdown_id):
         id=breakdown_id,
         transaction=breakdown_entry,
     )
+    if not _transaction_accounts_accept(entry):
+        messages.error(request, "Archived or closed accounts cannot be changed.")
+        return redirect("transaction_detail", entry_id=entry.id)
     if (
         entry.closing_boundary
         or ProjectFunding.objects.filter(source_transaction=entry).exists()
@@ -1162,6 +1209,9 @@ def transaction_breakdown_delete(request, entry_id, breakdown_id):
         id=breakdown_id,
         transaction=breakdown_entry,
     )
+    if not _transaction_accounts_accept(entry):
+        messages.error(request, "Archived or closed accounts cannot be changed.")
+        return redirect("transaction_detail", entry_id=entry.id)
     breakdown.delete()
     messages.success(request, "Subtransaction deleted.")
     return redirect("transaction_detail", entry_id=entry.id)
@@ -1176,6 +1226,9 @@ def transaction_delete(request, entry_id):
         return redirect("transaction_detail", entry_id=entry.id)
     if ProjectFunding.objects.filter(source_transaction=entry).exists():
         messages.error(request, "Project funding transactions cannot be deleted independently.")
+        return redirect("transaction_detail", entry_id=entry.id)
+    if not _transaction_accounts_accept(entry):
+        messages.error(request, "Archived or closed accounts cannot be changed.")
         return redirect("transaction_detail", entry_id=entry.id)
     key = entry.transfer.public_id if entry.transfer_id else entry.public_id
     TransactionAttachment.objects.filter(user=request.user, transaction_key=key).delete()
