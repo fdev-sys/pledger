@@ -241,8 +241,8 @@ class Transaction(models.Model):
             breakdown_total = self.breakdowns.aggregate(total=Sum("amount"))["total"] or Decimal("0")
             if breakdown_total and breakdown_total > self.amount:
                 raise ValidationError("The transaction amount cannot be less than its subtransaction total.")
-            if breakdown_total and (self.transfer_id or self.closing_boundary):
-                raise ValidationError("Subtransactions are not allowed on transfers or year-end closings.")
+            if breakdown_total and self.closing_boundary:
+                raise ValidationError("Subtransactions are not allowed on year-end closings.")
 
     def save(self, *args, **kwargs):
         from .year_end import recalculate_closings
@@ -316,8 +316,15 @@ class TransactionBreakdown(models.Model):
             return
         if not self.transaction_id:
             return
-        if self.transaction.transfer_id or self.transaction.closing_boundary:
-            raise ValidationError("Subtransactions are not allowed on transfers or year-end closings.")
+        if self.transaction.closing_boundary:
+            raise ValidationError("Subtransactions are not allowed on year-end closings.")
+        if (
+            self.transaction.transfer_id
+            and self.transaction.kind != Transaction.WITHDRAWAL
+        ):
+            raise ValidationError(
+                "Transfer subtransactions must belong to the source-side withdrawal."
+            )
 
     def save(self, *args, **kwargs):
         self.full_clean()

@@ -894,6 +894,79 @@ class TransactionEditingTests(TestCase):
         self.assertRedirects(edit_response, detail_url)
         self.assertEqual(entry.breakdowns.get().description, "Invoice A and B")
 
+    def test_local_transfers_support_subtransactions_from_both_sides(self):
+        transfer = create_transfer(
+            user=self.user,
+            source_account=self.cash,
+            destination_account=self.bank,
+            amount=Decimal("100.00"),
+            narration="Move and allocate funds",
+        )
+        withdrawal = transfer.transactions.get(kind=Transaction.WITHDRAWAL)
+        deposit = transfer.transactions.get(kind=Transaction.DEPOSIT)
+        detail_url = reverse("transaction_detail", args=(deposit.id,))
+        for transfer_entry in (withdrawal, deposit):
+            edit_page = self.client.get(
+                reverse("transaction_edit", args=(transfer_entry.id,))
+            )
+            self.assertNotContains(edit_page, "Subtransactions")
+
+        response = self.client.get(detail_url)
+        self.assertContains(response, "Add subtransaction")
+        add_response = self.client.post(detail_url, {
+            "action": "add_breakdown",
+            "description": "First invoice",
+            "amount": "60.00",
+        })
+        self.assertRedirects(add_response, detail_url)
+        breakdown = withdrawal.breakdowns.get()
+        self.assertEqual(breakdown.amount, Decimal("60.00"))
+        self.assertFalse(deposit.breakdowns.exists())
+        self.assertContains(self.client.get(detail_url), "First invoice")
+        self.assertContains(
+            self.client.get(reverse("transaction_detail", args=(withdrawal.id,))),
+            "First invoice",
+        )
+
+        edit_response = self.client.post(
+            reverse("transaction_breakdown_edit", args=(deposit.id, breakdown.id)),
+            {"description": "Updated invoice", "amount": "80.00"},
+        )
+        self.assertRedirects(edit_response, detail_url)
+        breakdown.refresh_from_db()
+        self.assertEqual(breakdown.description, "Updated invoice")
+        self.assertEqual(breakdown.amount, Decimal("80.00"))
+
+    def test_transfer_edit_cannot_reduce_amount_below_subtransaction_total(self):
+        transfer = create_transfer(
+            user=self.user,
+            source_account=self.cash,
+            destination_account=self.bank,
+            amount=Decimal("100.00"),
+            narration="Allocated transfer",
+        )
+        withdrawal = transfer.transactions.get(kind=Transaction.WITHDRAWAL)
+        breakdown = TransactionBreakdown.objects.create(
+            transaction=withdrawal,
+            description="Allocated portion",
+            amount=Decimal("80.00"),
+        )
+        edit_url = reverse("transaction_edit", args=(withdrawal.id,))
+        response = self.client.post(edit_url, {
+            "source_account": self.cash.id,
+            "destination_account": self.bank.id,
+            "amount": "50.00",
+            "fee": "0",
+            "label": "general",
+            "narration": "Allocated transfer",
+            "occurred_at": "",
+        })
+        self.assertContains(response, "cannot be less than its subtransaction total")
+        transfer.refresh_from_db()
+        withdrawal.refresh_from_db()
+        self.assertEqual(transfer.amount, Decimal("100.00"))
+        self.assertEqual(withdrawal.amount, Decimal("100.00"))
+
     def test_subtransactions_cannot_make_transaction_amount_too_small(self):
         entry = create_transaction(
             user=self.user,

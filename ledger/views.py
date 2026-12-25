@@ -910,6 +910,12 @@ def transfer_create(request):
     )
 
 
+def _subtransaction_entry(entry):
+    if not entry.transfer_id:
+        return entry
+    return entry.transfer.transactions.filter(kind=Transaction.WITHDRAWAL).first()
+
+
 @login_required
 def transaction_edit(request, entry_id):
     entry = get_object_or_404(Transaction, id=entry_id, user=request.user)
@@ -1038,27 +1044,35 @@ def transaction_detail(request, entry_id):
         request.POST if request.POST.get("action") == "upload_attachment" else None,
         request.FILES if request.POST.get("action") == "upload_attachment" else None,
     )
-    breakdowns = entry.breakdowns.all()
-    breakdown_total = breakdowns.aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    breakdown_entry = _subtransaction_entry(entry)
+    breakdowns = breakdown_entry.breakdowns.all() if breakdown_entry else []
+    breakdown_total = (
+        breakdown_entry.breakdowns.aggregate(total=Sum("amount"))["total"] or Decimal("0")
+        if breakdown_entry
+        else Decimal("0")
+    )
     breakdown_remaining = entry.amount - breakdown_total
     can_add_breakdowns = (
-        not entry.transfer_id
+        breakdown_entry is not None
         and not entry.closing_boundary
         and not project_funding
     )
     breakdown_form = TransactionBreakdownForm(
         request.POST if request.POST.get("action") == "add_breakdown" else None,
-        transaction=entry,
+        transaction=breakdown_entry,
     )
     if request.method == "POST" and request.POST.get("action") == "add_breakdown":
         if not can_add_breakdowns:
-            messages.error(request, "Subtransactions are not allowed on transfers or year-end closings.")
+            messages.error(
+                request,
+                "Subtransactions are not available for this transaction.",
+            )
             return redirect("transaction_detail", entry_id=entry.id)
         if breakdown_remaining <= 0:
             breakdown_form.add_error(None, "The full transaction amount is already allocated.")
         elif breakdown_form.is_valid():
             breakdown = breakdown_form.save(commit=False)
-            breakdown.transaction = entry
+            breakdown.transaction = breakdown_entry
             try:
                 breakdown.save()
             except ValidationError as error:
@@ -1103,22 +1117,25 @@ def transaction_detail(request, entry_id):
 @login_required
 def transaction_breakdown_edit(request, entry_id, breakdown_id):
     entry = get_object_or_404(Transaction, id=entry_id, user=request.user)
+    breakdown_entry = _subtransaction_entry(entry)
     breakdown = get_object_or_404(
         TransactionBreakdown,
         id=breakdown_id,
-        transaction=entry,
+        transaction=breakdown_entry,
     )
     if (
-        entry.transfer_id
-        or entry.closing_boundary
+        entry.closing_boundary
         or ProjectFunding.objects.filter(source_transaction=entry).exists()
     ):
-        messages.error(request, "Subtransactions are not allowed on transfers or year-end closings.")
+        messages.error(
+            request,
+            "Subtransactions are not available for this transaction.",
+        )
         return redirect("transaction_detail", entry_id=entry.id)
     form = TransactionBreakdownForm(
         request.POST or None,
         instance=breakdown,
-        transaction=entry,
+        transaction=breakdown_entry,
     )
     if request.method == "POST" and form.is_valid():
         try:
@@ -1139,10 +1156,11 @@ def transaction_breakdown_edit(request, entry_id, breakdown_id):
 @require_POST
 def transaction_breakdown_delete(request, entry_id, breakdown_id):
     entry = get_object_or_404(Transaction, id=entry_id, user=request.user)
+    breakdown_entry = _subtransaction_entry(entry)
     breakdown = get_object_or_404(
         TransactionBreakdown,
         id=breakdown_id,
-        transaction=entry,
+        transaction=breakdown_entry,
     )
     breakdown.delete()
     messages.success(request, "Subtransaction deleted.")
