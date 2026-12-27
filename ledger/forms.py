@@ -316,7 +316,7 @@ TransactionBreakdownInlineFormSetFactory = inlineformset_factory(
     form=TransactionBreakdownForm,
     formset=TransactionBreakdownInlineFormSet,
     fields=("description", "amount"),
-    extra=3,
+    extra=0,
     can_delete=True,
 )
 

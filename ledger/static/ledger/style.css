@@ -212,6 +212,12 @@ th { background: var(--surface-muted); color: var(--muted); font-size: 11px; fon
 td { font-size: 13px; }
 tbody tr:last-child td { border-bottom: 0; }
 tbody tr:hover td { background: var(--surface-raised); }
+.account-type-liability td { background: color-mix(in srgb, #facc15 12%, var(--surface)); }
+.account-type-entity td { background: color-mix(in srgb, #22c55e 10%, var(--surface)); }
+.account-type-proxy td { background: color-mix(in srgb, #38bdf8 12%, var(--surface)); }
+.account-type-liability:hover td { background: color-mix(in srgb, #facc15 18%, var(--surface)); }
+.account-type-entity:hover td { background: color-mix(in srgb, #22c55e 16%, var(--surface)); }
+.account-type-proxy:hover td { background: color-mix(in srgb, #38bdf8 18%, var(--surface)); }
 .transfer-accounts {
   display: inline-flex;
   flex-direction: column;

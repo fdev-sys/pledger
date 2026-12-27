@@ -24,7 +24,7 @@
       <thead><tr><th>Code</th><th>Name</th><th>Type</th><th class="desktop-column">Owner</th><th class="desktop-column">Group</th><th>Balance</th><th>Status</th><th>Actions</th></tr></thead>
       <tbody>
       {% for account in accounts %}
-        <tr>
+        <tr class="account-type-{{ account.account_type|lower }}">
           <td><a class="account-link" href="{% url 'account_detail' account.id %}">{{ account.account_code }}</a></td>
           <td><a class="account-link" href="{% url 'account_detail' account.id %}">{{ account.name }}</a></td>
           <td>{{ account.account_type }}</td>

@@ -332,6 +332,25 @@ class LedgerServiceTests(TestCase):
             reverse("account_archive", args=(self.bank.id,)),
         )
 
+    def test_account_list_tints_rows_by_account_type(self):
+        self.client.force_login(self.user)
+        Account.objects.create(
+            user=self.user,
+            account_code="LOAN",
+            name="Loan",
+            account_type=Account.LIABILITY,
+        )
+        Account.objects.create(
+            user=self.user,
+            account_code="PROXY",
+            name="Proxy",
+            account_type=Account.PROXY,
+        )
+        response = self.client.get(reverse("account_list"))
+        self.assertContains(response, 'class="account-type-entity"')
+        self.assertContains(response, 'class="account-type-liability"')
+        self.assertContains(response, 'class="account-type-proxy"')
+
     def test_default_account_allows_only_name_to_be_changed(self):
         self.client.force_login(self.user)
         cash = Account.objects.get(user=self.user, account_code="CASH")
@@ -959,6 +978,9 @@ class TransactionEditingTests(TestCase):
         response = self.client.get(edit_url)
         self.assertContains(response, "Subtransactions")
         self.assertContains(response, "Existing item")
+        self.assertNotContains(response, 'name="breakdowns-1-description"')
+        self.assertNotContains(response, 'name="breakdowns-2-description"')
+        self.assertNotContains(response, 'name="breakdowns-3-description"')
 
         response = self.client.post(edit_url, {
             "kind": Transaction.WITHDRAWAL,
