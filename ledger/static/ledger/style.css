@@ -456,7 +456,13 @@ html[data-design-theme="fiori"] .sidebar {
   padding: 0 0 12px;
   box-shadow: 0 0 1px rgba(0, 0, 0, 0.35);
 }
-html[data-design-theme="fiori"] .sidebar .brand { display: none; }
+html[data-design-theme="fiori"] .sidebar .brand {
+  height: 56px;
+  display: flex;
+  padding: 0 20px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
 html[data-design-theme="fiori"] .brand::before {
   border: 0;
   border-radius: 50%;
@@ -578,6 +584,8 @@ html[data-design-theme="fiori"] .segmented-control a { border-radius: 2px; }
     background: #354a5f;
     padding: 8px 10px;
   }
+  html[data-design-theme="fiori"] .sidebar .brand { display: none; }
+  html[data-design-theme="fiori"] .mobile-brand { display: inline-flex; }
   html[data-design-theme="fiori"] .sidebar nav { padding: 0; }
   html[data-design-theme="fiori"] .sidebar nav a { min-height: 34px; }
   html[data-design-theme="fiori"] .workspace main { padding: 22px 14px 48px; }
