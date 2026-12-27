@@ -1,18 +1,23 @@
 import csv
+from datetime import timedelta
 from decimal import Decimal
+import hashlib
+import hmac
 from itertools import zip_longest
+import secrets
 
 from django.contrib import messages
 from django.contrib.auth import login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.views import PasswordChangeView
-from django.urls import reverse_lazy
+from django.urls import reverse, reverse_lazy
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.db.models import Sum
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.utils.cache import patch_cache_control
 from django.utils.http import content_disposition_header
 from django.utils import timezone
 from django.utils.text import slugify
@@ -23,6 +28,7 @@ from .api_keys import create_api_key
 from .forms import (
     AccountForm,
     AccountBackupRestoreForm,
+    AccountViewGrantForm,
     ApiKeyForm,
     AttachmentForm,
     FinancialSnapshotForm,
@@ -52,6 +58,7 @@ from .models import (
     Account,
     AccountGroup,
     AccountOwner,
+    AccountViewGrant,
     FinancialSnapshot,
     FinancialSnapshotJustification,
     FinancialSnapshotTemplate,
@@ -284,6 +291,23 @@ def project_archive(request, project_id):
     project.save(update_fields=("active",))
     messages.success(request, "Project archived.")
     return redirect("project_list")
+
+
+@login_required
+@require_POST
+def project_delete(request, project_id):
+    project = get_object_or_404(
+        Project,
+        id=project_id,
+        user=request.user,
+        active=False,
+    )
+    with transaction.atomic():
+        ProjectEntry.objects.filter(project=project).delete()
+        ProjectFunding.objects.filter(project=project).delete()
+        project.delete()
+    messages.success(request, "Archived project deleted.")
+    return redirect(f"{reverse('project_list')}?status=archived")
 
 
 @login_required
@@ -784,8 +808,214 @@ def account_edit(request, account_id):
     return render(
         request,
         "ledger/form.html",
-        {"form": form, "title": "Edit account", "account": account},
+        {
+            "form": form,
+            "title": "Edit account",
+            "account": account,
+            "share_form": AccountViewGrantForm(),
+            "view_grants": account.view_grants.all(),
+        },
     )
+
+
+def view_token_hash(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def view_cookie_name(access_id):
+    return f"pledger_view_{access_id.hex}"
+
+
+def secure_shared_response(response):
+    patch_cache_control(response, private=True, no_store=True, must_revalidate=True)
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return response
+
+
+def shared_view_unavailable(request):
+    response = render(request, "ledger/shared_unavailable.html", status=410)
+    return secure_shared_response(response)
+
+
+@login_required
+@require_POST
+def account_view_grant_create(request, account_id):
+    account = get_object_or_404(
+        Account,
+        id=account_id,
+        user=request.user,
+        closed_at__isnull=True,
+    )
+    form = AccountViewGrantForm(request.POST)
+    if not form.is_valid():
+        messages.error(request, "Choose a valid view access duration.")
+        return redirect("account_edit", account_id=account.id)
+
+    now = timezone.now()
+    invite_token = secrets.token_urlsafe(32)
+    access_days = int(form.cleaned_data["access_days"])
+    grant = AccountViewGrant.objects.create(
+        account=account,
+        invite_hash=view_token_hash(invite_token),
+        access_days=access_days,
+        invite_expires_at=now + timedelta(minutes=10),
+        access_expires_at=now + timedelta(days=access_days, minutes=10),
+    )
+    share_url = request.build_absolute_uri(
+        reverse("account_view_invite", args=(invite_token,))
+    )
+    account_form = AccountForm(instance=account, user=request.user)
+    response = render(
+        request,
+        "ledger/form.html",
+        {
+            "form": account_form,
+            "title": "Edit account",
+            "account": account,
+            "share_form": form,
+            "view_grants": account.view_grants.all(),
+            "new_share_url": share_url,
+            "new_share_access_days": grant.access_days,
+        },
+    )
+    return secure_shared_response(response)
+
+
+@login_required
+@require_POST
+def account_view_grant_revoke(request, account_id, grant_id):
+    grant = get_object_or_404(
+        AccountViewGrant,
+        id=grant_id,
+        account_id=account_id,
+        account__user=request.user,
+    )
+    if not grant.revoked_at:
+        grant.revoked_at = timezone.now()
+        grant.save(update_fields=("revoked_at",))
+        messages.success(request, "View-only access revoked.")
+    return redirect("account_edit", account_id=account_id)
+
+
+def account_view_invite(request, token):
+    now = timezone.now()
+    grant_hash = view_token_hash(token)
+    with transaction.atomic():
+        grant = (
+            AccountViewGrant.objects.select_for_update()
+            .select_related("account")
+            .filter(invite_hash=grant_hash)
+            .first()
+        )
+        if (
+            grant is None
+            or grant.revoked_at
+            or grant.consumed_at
+            or grant.invite_expires_at <= now
+        ):
+            return shared_view_unavailable(request)
+
+        access_token = secrets.token_urlsafe(32)
+        grant.consumed_at = now
+        grant.access_hash = view_token_hash(access_token)
+        grant.access_expires_at = now + timedelta(days=grant.access_days)
+        grant.last_used_at = now
+        grant.save(
+            update_fields=(
+                "consumed_at",
+                "access_hash",
+                "access_expires_at",
+                "last_used_at",
+            )
+        )
+
+    response = redirect("account_view_detail", access_id=grant.access_id)
+    response.set_cookie(
+        view_cookie_name(grant.access_id),
+        access_token,
+        expires=grant.access_expires_at,
+        secure=request.is_secure(),
+        httponly=True,
+        samesite="Strict",
+        path=reverse("account_view_detail", args=(grant.access_id,)),
+    )
+    return secure_shared_response(response)
+
+
+def authorized_account_view(request, access_id):
+    now = timezone.now()
+    grant = (
+        AccountViewGrant.objects.select_related("account")
+        .filter(access_id=access_id)
+        .first()
+    )
+    if grant is None:
+        return None
+    access_token = request.COOKIES.get(view_cookie_name(grant.access_id), "")
+    if (
+        grant.revoked_at
+        or grant.consumed_at is None
+        or grant.access_expires_at <= now
+        or not grant.access_hash
+        or not hmac.compare_digest(grant.access_hash, view_token_hash(access_token))
+    ):
+        return None
+    AccountViewGrant.objects.filter(pk=grant.pk).update(last_used_at=now)
+    return grant
+
+
+def account_view_detail(request, access_id):
+    grant = authorized_account_view(request, access_id)
+    if grant is None:
+        return shared_view_unavailable(request)
+    deposits, withdrawals = account_ledger_rows(grant.account)
+    response = render(
+        request,
+        "ledger/shared_account_detail.html",
+        {
+            "account": grant.account,
+            "grant": grant,
+            "access_id": grant.access_id,
+            "deposits": deposits,
+            "withdrawals": withdrawals,
+        },
+    )
+    return secure_shared_response(response)
+
+
+def account_view_transaction(request, access_id, entry_id):
+    grant = authorized_account_view(request, access_id)
+    if grant is None:
+        return shared_view_unavailable(request)
+    entry = (
+        Transaction.objects.select_related("account", "transfer")
+        .prefetch_related("breakdowns")
+        .filter(
+            id=entry_id,
+            account=grant.account,
+            user=grant.account.user,
+        )
+        .first()
+    )
+    if entry is None:
+        return shared_view_unavailable(request)
+    breakdowns = list(entry.breakdowns.all())
+    breakdown_total = sum((item.amount for item in breakdowns), Decimal("0"))
+    response = render(
+        request,
+        "ledger/shared_transaction_detail.html",
+        {
+            "account": grant.account,
+            "grant": grant,
+            "access_id": grant.access_id,
+            "entry": entry,
+            "breakdowns": breakdowns,
+            "breakdown_total": breakdown_total,
+            "breakdown_remaining": entry.amount - breakdown_total,
+        },
+    )
+    return secure_shared_response(response)
 
 
 @login_required
@@ -815,6 +1045,9 @@ def account_close(request, account_id):
     except ValidationError as error:
         messages.error(request, error.messages[0])
     else:
+        account.view_grants.filter(revoked_at__isnull=True).update(
+            revoked_at=timezone.now()
+        )
         messages.success(request, "Account closed permanently.")
     return redirect("account_detail", account_id=account.id)
 

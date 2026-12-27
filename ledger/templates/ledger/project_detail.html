@@ -38,5 +38,12 @@
   {% empty %}<tr><td colspan="6">No internal project activity.</td></tr>{% endfor %}
   </tbody></table></div>
 </section>
-{% if project.active %}<form method="post" action="{% url 'project_archive' project.id %}">{% csrf_token %}<button class="danger" type="submit">Archive project</button></form>{% endif %}
+{% if project.active %}
+<form method="post" action="{% url 'project_archive' project.id %}">{% csrf_token %}<button class="danger" type="submit">Archive project</button></form>
+{% else %}
+<div class="account-danger-zone">
+  <div><h2>Delete archived project</h2><p class="muted">Permanently deletes this project, its funding, accounts, and internal activity.</p></div>
+  <form method="post" action="{% url 'project_delete' project.id %}">{% csrf_token %}<button class="danger" type="submit" onclick="return confirm('Permanently delete this archived project and all of its project data?')">Delete project</button></form>
+</div>
+{% endif %}
 {% endblock %}

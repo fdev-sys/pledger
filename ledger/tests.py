@@ -12,12 +12,13 @@ from datetime import datetime, timezone as datetime_timezone
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
-from django.test import TestCase
+from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
@@ -30,6 +31,7 @@ from .models import (
     Account,
     AccountGroup,
     AccountOwner,
+    AccountViewGrant,
     FinancialSnapshot,
     FinancialSnapshotEntry,
     FinancialSnapshotJustification,
@@ -914,6 +916,196 @@ class AccountDetailTests(TestCase):
         self.assertEqual(self.client.get(url).status_code, 200)
         self.client.force_login(other)
         self.assertEqual(self.client.get(url).status_code, 404)
+
+
+class AccountViewGrantTests(TestCase):
+    def setUp(self):
+        self.owner = get_user_model().objects.create_user("share-owner", password="password")
+        self.other = get_user_model().objects.create_user("share-other", password="password")
+        ensure_user_setup(self.owner)
+        ensure_user_setup(self.other)
+        self.account = Account.objects.get(user=self.owner, account_code="CASH")
+        self.entry = create_transaction(
+            user=self.owner,
+            account=self.account,
+            kind=Transaction.DEPOSIT,
+            amount=Decimal("42.00"),
+            narration="Shared deposit",
+            details="Read-only details",
+        )
+        self.other_account = Account.objects.get(user=self.other, account_code="CASH")
+        self.other_entry = create_transaction(
+            user=self.other,
+            account=self.other_account,
+            kind=Transaction.DEPOSIT,
+            amount=Decimal("9.00"),
+            narration="Other owner transaction",
+        )
+        self.attachment = add_attachment(
+            user=self.owner,
+            transaction_key=self.entry.public_id,
+            uploaded_file=SimpleUploadedFile(
+                "private-receipt.txt",
+                b"private attachment contents",
+                content_type="text/plain",
+            ),
+        )
+        self.client.force_login(self.owner)
+
+    def create_invite(self, access_days=7):
+        response = self.client.post(
+            reverse("account_view_grant_create", args=(self.account.id,)),
+            {"access_days": str(access_days)},
+        )
+        self.assertEqual(response.status_code, 200)
+        share_url = response.context["new_share_url"]
+        grant = AccountViewGrant.objects.get(account=self.account)
+        self.assertIsNone(grant.access_hash)
+        return grant, share_url, urlsplit(share_url).path
+
+    def assert_secured_shared_response(self, response):
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        self.assertEqual(response.headers["Referrer-Policy"], "no-referrer")
+        self.assertEqual(response.headers["X-Robots-Tag"], "noindex, nofollow")
+
+    def test_owner_can_generate_multiple_invites_but_other_user_cannot(self):
+        first_grant, _, _ = self.create_invite(1)
+        second_response = self.client.post(
+            reverse("account_view_grant_create", args=(self.account.id,)),
+            {"access_days": "30"},
+        )
+        self.assertEqual(second_response.status_code, 200)
+        grants = AccountViewGrant.objects.filter(account=self.account)
+        self.assertEqual(grants.count(), 2)
+        self.assertIsNone(first_grant.access_hash)
+        self.assertTrue(all(grant.access_hash is None for grant in grants))
+
+        self.client.force_login(self.other)
+        response = self.client.post(
+            reverse("account_view_grant_create", args=(self.account.id,)),
+            {"access_days": "7"},
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_invite_grants_one_browser_read_only_account_and_transaction_access(self):
+        grant, _, invite_path = self.create_invite(7)
+        viewer = Client()
+
+        response = viewer.get(invite_path)
+        self.assertEqual(response.status_code, 302)
+        shared_url = reverse("account_view_detail", args=(grant.access_id,))
+        self.assertEqual(response.url, shared_url)
+        self.assertIn(f"pledger_view_{grant.access_id.hex}", viewer.cookies)
+        grant.refresh_from_db()
+        self.assertIsNotNone(grant.consumed_at)
+        self.assertIsNotNone(grant.access_hash)
+        self.assertAlmostEqual(
+            (grant.access_expires_at - grant.consumed_at).total_seconds(),
+            timedelta(days=7).total_seconds(),
+            delta=1,
+        )
+
+        account_page = viewer.get(shared_url)
+        self.assertContains(account_page, "Shared deposit")
+        self.assertNotContains(account_page, "private-receipt.txt")
+        self.assertNotContains(account_page, "Export")
+        self.assertNotContains(account_page, "Edit")
+        self.assert_secured_shared_response(account_page)
+
+        transaction_url = reverse(
+            "account_view_transaction",
+            args=(grant.access_id, self.entry.id),
+        )
+        transaction_page = viewer.get(transaction_url)
+        self.assertContains(transaction_page, "Read-only details")
+        self.assertNotContains(transaction_page, self.attachment.original_name)
+        self.assertNotContains(transaction_page, "attachment_download")
+        self.assert_secured_shared_response(transaction_page)
+
+        other_transaction = viewer.get(
+            reverse(
+                "account_view_transaction",
+                args=(grant.access_id, self.other_entry.id),
+            )
+        )
+        self.assertEqual(other_transaction.status_code, 410)
+        self.assert_secured_shared_response(other_transaction)
+
+        shared_again = Client().get(invite_path)
+        self.assertEqual(shared_again.status_code, 410)
+        self.assertContains(shared_again, "Contact the account owner", status_code=410)
+        self.assert_secured_shared_response(shared_again)
+
+        attachment_response = viewer.get(
+            reverse("attachment_download", args=(self.attachment.id,))
+        )
+        self.assertEqual(attachment_response.status_code, 302)
+
+    def test_expired_revoked_and_missing_browser_access_are_unavailable(self):
+        grant, _, invite_path = self.create_invite(1)
+        second_browser = Client()
+        second_browser.get(invite_path)
+        detail_url = reverse("account_view_detail", args=(grant.access_id,))
+
+        without_cookie = Client().get(detail_url)
+        self.assertEqual(without_cookie.status_code, 410)
+        self.assert_secured_shared_response(without_cookie)
+
+        grant.refresh_from_db()
+        grant.access_expires_at = timezone.now() - timedelta(seconds=1)
+        grant.save(update_fields=("access_expires_at",))
+        expired = second_browser.get(detail_url)
+        self.assertEqual(expired.status_code, 410)
+        self.assert_secured_shared_response(expired)
+
+        grant.access_expires_at = timezone.now() + timedelta(days=1)
+        grant.save(update_fields=("access_expires_at",))
+        revoke_response = self.client.post(
+            reverse("account_view_grant_revoke", args=(self.account.id, grant.id))
+        )
+        self.assertRedirects(
+            revoke_response,
+            reverse("account_edit", args=(self.account.id,)),
+            fetch_redirect_response=False,
+        )
+        revoked = second_browser.get(detail_url)
+        self.assertEqual(revoked.status_code, 410)
+        self.assert_secured_shared_response(revoked)
+
+    def test_unconsumed_invite_expires_after_ten_minutes(self):
+        grant, _, invite_path = self.create_invite()
+        grant.invite_expires_at = timezone.now() - timedelta(seconds=1)
+        grant.save(update_fields=("invite_expires_at",))
+
+        response = Client().get(invite_path)
+
+        self.assertEqual(response.status_code, 410)
+        self.assertIsNone(AccountViewGrant.objects.get(pk=grant.pk).consumed_at)
+        self.assert_secured_shared_response(response)
+
+    def test_closing_an_account_revokes_its_view_grants(self):
+        closable = Account.objects.create(
+            user=self.owner,
+            account_code="SAVINGS",
+            name="Savings",
+        )
+        grant = AccountViewGrant.objects.create(
+            account=closable,
+            invite_hash="a" * 64,
+            access_days=7,
+            invite_expires_at=timezone.now() + timedelta(minutes=10),
+            access_expires_at=timezone.now() + timedelta(days=7),
+        )
+
+        response = self.client.post(reverse("account_close", args=(closable.id,)))
+
+        self.assertRedirects(
+            response,
+            reverse("account_detail", args=(closable.id,)),
+            fetch_redirect_response=False,
+        )
+        grant.refresh_from_db()
+        self.assertIsNotNone(grant.revoked_at)
 
 
 class TransactionEditingTests(TestCase):
@@ -1947,6 +2139,56 @@ class ProjectLedgerTests(TestCase):
         self.assertNotContains(active, self.project.name)
         self.assertContains(archived, self.project.name)
         self.assertContains(all_projects, self.project.name)
+
+    def test_only_archived_owned_projects_can_be_deleted(self):
+        funding = fund_project(
+            project=self.project,
+            amount=Decimal("100.00"),
+            narration="Opening project funding",
+        )
+        entry = create_project_entry(
+            project=self.project,
+            source_account=None,
+            destination_account=self.vendor,
+            amount=Decimal("25.00"),
+            narration="Initial allocation",
+        )
+        self.client.force_login(self.user)
+        delete_url = reverse("project_delete", args=(self.project.id,))
+
+        self.assertEqual(self.client.post(delete_url).status_code, 404)
+        self.assertTrue(Project.objects.filter(pk=self.project.pk).exists())
+
+        self.project.active = False
+        self.project.save(update_fields=("active",))
+        detail = self.client.get(reverse("project_detail", args=(self.project.id,)))
+        self.assertContains(detail, delete_url)
+        self.assertContains(detail, "Permanently delete this archived project")
+        self.assertEqual(self.client.get(delete_url).status_code, 405)
+
+        other = get_user_model().objects.create_user("other-project-owner")
+        foreign_project = Project.objects.create(
+            user=other,
+            code="FOREIGN",
+            name="Foreign project",
+            active=False,
+        )
+        self.assertEqual(
+            self.client.post(reverse("project_delete", args=(foreign_project.id,))).status_code,
+            404,
+        )
+
+        response = self.client.post(delete_url)
+
+        self.assertRedirects(
+            response,
+            f"{reverse('project_list')}?status=archived",
+            fetch_redirect_response=False,
+        )
+        self.assertFalse(Project.objects.filter(pk=self.project.pk).exists())
+        self.assertFalse(ProjectFunding.objects.filter(pk=funding.pk).exists())
+        self.assertFalse(ProjectEntry.objects.filter(pk=entry.pk).exists())
+        self.assertFalse(ProjectAccount.objects.filter(pk=self.vendor.pk).exists())
 
     def test_project_pages_are_owner_scoped_and_create_workflow(self):
         self.client.force_login(self.user)

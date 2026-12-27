@@ -592,6 +592,19 @@ html[data-design-theme="fiori"] .segmented-control a { border-radius: 2px; }
   html[data-design-theme="fiori"] .topbar-status { max-width: 56vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 
+/* View-only account sharing. */
+.account-view-access { border-top: 1px solid var(--border); margin-top: 24px; padding-top: 18px; }
+.share-access-form { display: grid; grid-template-columns: minmax(180px, 280px) auto; align-items: end; gap: 12px; }
+.share-access-form p { display: block; margin: 0; }
+.share-access-form label { display: block; margin-bottom: 5px; }
+.shared-main { max-width: 1200px; margin: 0 auto; padding: 24px; }
+.shared-view .site-header { position: static; }
+.shared-view .brand { color: var(--text); }
+@media (max-width: 800px) {
+  .share-access-form { grid-template-columns: 1fr; }
+  .shared-main { padding: 18px 10px 40px; }
+}
+
 /* Shared density and mobile optimizations for both themes. */
 .box, .auth-box { padding: 16px; margin-bottom: 12px; }
 .page-heading { min-height: 36px; margin-bottom: 14px; }

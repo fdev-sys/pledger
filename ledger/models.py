@@ -1,5 +1,6 @@
 from datetime import date
 from decimal import Decimal
+import uuid
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
@@ -172,6 +173,30 @@ class Account(models.Model):
     @property
     def accepts_transactions(self):
         return self.active and not self.is_closed
+
+
+class AccountViewGrant(models.Model):
+    account = models.ForeignKey(
+        Account,
+        related_name="view_grants",
+        on_delete=models.CASCADE,
+    )
+    access_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    invite_hash = models.CharField(max_length=64, unique=True)
+    access_hash = models.CharField(max_length=64, unique=True, null=True, blank=True)
+    access_days = models.PositiveSmallIntegerField()
+    invite_expires_at = models.DateTimeField()
+    access_expires_at = models.DateTimeField()
+    consumed_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+
+    def __str__(self):
+        return f"View access for {self.account}"
 
 
 class Transfer(models.Model):

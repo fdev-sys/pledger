@@ -35,6 +35,40 @@
       <p class="muted">This archived account is read-only. Unarchive it before editing or closing it.</p>
     {% endif %}
   </form>
+  {% if account and share_form %}
+    <div class="account-view-access">
+      <h2>View-only access</h2>
+      <p class="muted">Create a one-time URL for an anonymous viewer. The first browser to open it keeps access until the selected expiry or until you revoke it. Attachments are never included.</p>
+      {% if new_share_url %}
+        <div class="message success">
+          <strong>One-time view URL</strong><br>
+          <label for="new-share-url">Copy this now. It will not be shown again.</label>
+          <input id="new-share-url" type="text" value="{{ new_share_url }}" readonly>
+          <p class="muted">Invitation expires after 10 minutes. Browser access lasts {{ new_share_access_days }} day{{ new_share_access_days|pluralize }} after first use.</p>
+        </div>
+      {% endif %}
+      <form method="post" action="{% url 'account_view_grant_create' account.id %}" class="share-access-form">
+        {% csrf_token %}
+        {{ share_form.as_p }}
+        <button type="submit">Generate view-only URL</button>
+      </form>
+      {% if view_grants %}
+        <div class="table-wrap"><table>
+          <thead><tr><th>Created</th><th>Browser access</th><th>Invite</th><th>Action</th></tr></thead>
+          <tbody>
+            {% for grant in view_grants %}
+              <tr>
+                <td>{{ grant.created_at|date:"Y-m-d H:i" }}</td>
+                <td>{% if grant.revoked_at %}Revoked{% elif grant.consumed_at %}Expires {{ grant.access_expires_at|date:"Y-m-d H:i" }}{% else %}{{ grant.access_days }} day{{ grant.access_days|pluralize }} after first use{% endif %}</td>
+                <td>{% if grant.revoked_at %}-{% elif grant.consumed_at %}Used {{ grant.consumed_at|date:"Y-m-d H:i" }}{% else %}One-time URL awaiting use{% endif %}</td>
+                <td>{% if not grant.revoked_at %}<form class="inline-form" method="post" action="{% url 'account_view_grant_revoke' account.id grant.id %}">{% csrf_token %}<button class="link-button danger-link" type="submit">Revoke</button></form>{% else %}-{% endif %}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table></div>
+      {% endif %}
+    </div>
+  {% endif %}
   {% if account and account.active and not account.protected %}
     <div class="account-danger-zone">
       <div>

@@ -1,0 +1,23 @@
+{% load static %}
+<!doctype html>
+<html lang="en" data-design-theme="default" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow, noarchive">
+  <meta name="referrer" content="no-referrer">
+  <title>{% block title %}Shared account | Pledger{% endblock %}</title>
+  <link rel="stylesheet" href="{% static 'ledger/style.css' %}">
+</head>
+<body class="shared-view">
+  <header class="site-header">
+    <div class="header-inner">
+      <span class="brand">Pledger</span>
+      <span class="muted">Shared view-only access</span>
+    </div>
+  </header>
+  <main class="shared-main">
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

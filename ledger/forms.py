@@ -33,6 +33,19 @@ class RegistrationForm(UserCreationForm):
         fields = ("username", "email")
 
 
+class AccountViewGrantForm(forms.Form):
+    access_days = forms.ChoiceField(
+        choices=(
+            (1, "1 day"),
+            (7, "7 days"),
+            (30, "30 days"),
+        ),
+        initial=7,
+        label="View-only access duration",
+        help_text="The one-time invitation expires after 10 minutes.",
+    )
+
+
 class AccountBackupRestoreForm(forms.Form):
     backup = forms.FileField(
         label="Pledger account backup",

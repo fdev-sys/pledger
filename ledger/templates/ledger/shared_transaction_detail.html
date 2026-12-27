@@ -1,0 +1,28 @@
+{% extends "shared_base.html" %}
+{% block title %}Transaction {% if entry.transfer %}{{ entry.transfer.public_id }}{% else %}{{ entry.public_id }}{% endif %} | Shared view{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div><h1>Transaction {% if entry.transfer %}{{ entry.transfer.public_id }}{% else %}{{ entry.public_id }}{% endif %}</h1><p class="muted">{{ account.name }} · Read-only view</p></div>
+  <a href="{% url 'account_view_detail' access_id %}">Back to account</a>
+</div>
+<section class="box detail-grid">
+  <p><strong>Date</strong><br>{{ entry.occurred_at }}</p>
+  <p><strong>Type</strong><br>{% if entry.closing_boundary %}Year-end closing{% elif entry.transfer %}Local transfer{% else %}{{ entry.display_kind }}{% endif %}</p>
+  <p><strong>Account</strong><br>{{ account.name }}</p>
+  <p><strong>Label</strong><br>{{ entry.label }}</p>
+  <p><strong>Amount</strong><br>{% if entry.transfer %}{{ entry.transfer.amount }}{% else %}{{ entry.signed_amount }}{% endif %}</p>
+  <p><strong>Fee</strong><br>{% if entry.transfer %}{{ entry.transfer.fee }}{% else %}{{ entry.fee }}{% endif %}</p>
+  <p><strong>Narration</strong><br>{{ entry.narration }}</p>
+  <p><strong>Details</strong><br>{{ entry.details|default:"-"|linebreaksbr }}</p>
+</section>
+<section class="box">
+  <h2>Subtransactions</h2>
+  <p class="muted">Amount: {{ entry.amount }} · Recorded: {{ breakdown_total }} · Remaining: {{ breakdown_remaining }}</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Description</th><th>Amount</th></tr></thead>
+    <tbody>
+      {% for breakdown in breakdowns %}<tr><td>{{ breakdown.description }}</td><td>{{ breakdown.amount }}</td></tr>{% empty %}<tr><td colspan="2">No subtransactions recorded.</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endblock %}
