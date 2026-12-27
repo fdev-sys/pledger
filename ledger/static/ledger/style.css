@@ -189,7 +189,7 @@ h3 { font-size: 14px; }
 .project-card { display: flex; flex-direction: column; margin: 0; }
 .project-card h2 { margin: 14px 0 6px; font-size: 17px; }
 .project-card h2 a { text-decoration: none; }
-.project-card-head { display: flex; align-items: center; justify-content: space-between; }
+.project-card-head { min-height: 18px; display: flex; align-items: center; justify-content: flex-end; }
 .project-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; border-top: 1px solid var(--border); margin: auto 0 14px; padding-top: 14px; }
 .project-metrics span, .project-metrics strong { display: block; }
 .project-metrics span { color: var(--muted); font-size: 11px; }
@@ -454,13 +454,7 @@ html[data-design-theme="fiori"] .sidebar {
   padding: 0 0 12px;
   box-shadow: 0 0 1px rgba(0, 0, 0, 0.35);
 }
-html[data-design-theme="fiori"] .sidebar .brand {
-  height: 56px;
-  display: flex;
-  padding: 0 20px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.18);
-  color: #ffffff;
-}
+html[data-design-theme="fiori"] .sidebar .brand { display: none; }
 html[data-design-theme="fiori"] .brand::before {
   border: 0;
   border-radius: 50%;

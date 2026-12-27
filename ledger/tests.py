@@ -351,6 +351,28 @@ class LedgerServiceTests(TestCase):
         self.assertContains(response, 'class="account-type-liability"')
         self.assertContains(response, 'class="account-type-proxy"')
 
+    def test_account_list_orders_liability_then_entity_then_proxy(self):
+        self.client.force_login(self.user)
+        Account.objects.create(
+            user=self.user,
+            account_code="AAA-PROXY",
+            name="Proxy alphabetically first",
+            account_type=Account.PROXY,
+        )
+        Account.objects.create(
+            user=self.user,
+            account_code="ZZZ-LIABILITY",
+            name="Liability alphabetically last",
+            account_type=Account.LIABILITY,
+        )
+
+        response = self.client.get(reverse("account_list"))
+
+        self.assertEqual(
+            list(response.context["accounts"].values_list("account_type", flat=True)),
+            [Account.LIABILITY, Account.ENTITY, Account.ENTITY, Account.PROXY],
+        )
+
     def test_default_account_allows_only_name_to_be_changed(self):
         self.client.force_login(self.user)
         cash = Account.objects.get(user=self.user, account_code="CASH")
@@ -2171,7 +2193,7 @@ class InvestmentLedgerTests(TestCase):
     def test_investment_pages_are_user_scoped_and_show_simplified_actions(self):
         self.client.force_login(self.user)
         response = self.client.get(reverse("investment_detail", args=(self.investment.id,)))
-        self.assertContains(response, "PSX broker")
+        self.assertNotContains(response, "PSX broker")
         self.assertContains(
             response,
             reverse("investment_balance_account_create", args=(self.investment.id,)),
@@ -2193,6 +2215,7 @@ class InvestmentLedgerTests(TestCase):
         list_response = self.client.get(reverse("investment_list"))
         self.assertContains(list_response, "Total investments")
         self.assertContains(list_response, self.investment.total_value)
+        self.assertNotContains(list_response, "PSX broker")
         self.assertNotContains(response, "Record trade")
         self.assertNotContains(response, "Update valuation")
 

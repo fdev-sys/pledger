@@ -650,6 +650,16 @@ def account_list(request):
             | models.Q(owner__name__icontains=search)
             | models.Q(group__name__icontains=search)
         )
+    accounts = accounts.order_by(
+        models.Case(
+            models.When(account_type=Account.LIABILITY, then=0),
+            models.When(account_type=Account.ENTITY, then=1),
+            models.When(account_type=Account.PROXY, then=2),
+            default=3,
+            output_field=models.IntegerField(),
+        ),
+        "account_code",
+    )
     return render(
         request,
         "ledger/account_list.html",

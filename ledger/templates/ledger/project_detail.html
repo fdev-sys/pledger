@@ -2,7 +2,7 @@
 {% block title %}{{ project.code }} | Pledger{% endblock %}
 {% block content %}
 <div class="page-heading">
-  <div><span class="badge">{{ project.code }}</span><h1>{{ project.name }}</h1><p class="muted">{{ project.description|default:"Project ledger" }}</p></div>
+  <div><h1>{{ project.name }}</h1><p class="muted">{{ project.description|default:"Project ledger" }}</p></div>
   <div class="actions">
     {% if project.active %}<a class="button" href="{% url 'project_fund' project.id %}">Add project funding</a><a class="button secondary" href="{% url 'project_entry_create' project.id %}">Transfer from pool</a>{% endif %}
     <a class="button secondary" href="{% url 'project_export' project.id %}">Export CSV</a>
