@@ -18,19 +18,17 @@
   <h2>Recent transactions</h2>
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Date</th><th>ID</th><th>Account</th><th>Type</th><th>Narration</th><th>Details</th><th>Amount</th></tr></thead>
+      <thead><tr><th>Date</th><th>ID</th><th>Account</th><th>Narration</th><th>Amount</th></tr></thead>
       <tbody>
       {% for entry in recent %}
         <tr>
           <td>{{ entry.occurred_at|date:"Y-m-d H:i" }}</td>
           <td><a href="{% url 'transaction_detail' entry.id %}">{% if entry.transfer %}{{ entry.transfer.public_id }}{% else %}{{ entry.public_id }}{% endif %}</a></td>
-          <td class="{% if entry.transfer %}transfer-accounts-cell{% endif %}">{% if entry.transfer %}{% include "ledger/_transfer_accounts.html" with transfer=entry.transfer %}{% else %}{{ entry.account }}{% endif %}</td>
-          <td>{% if entry.closing_boundary %}<span class="badge badge-muted">Year-end closing</span>{% elif entry.transfer %}<span class="badge badge-muted">Local transfer</span>{% else %}{{ entry.display_kind }}{% endif %}</td>
+          <td class="transaction-accounts-cell">{% if entry.transfer %}{% include "ledger/_transfer_accounts.html" with transfer=entry.transfer %}{% else %}<span class="transaction-account {% if entry.kind == 'deposit' %}transaction-account-deposit{% else %}transaction-account-withdrawal{% endif %}">{{ entry.account.name }}</span>{% endif %}</td>
           <td>{{ entry.narration }}</td>
-          <td>{{ entry.details|truncatewords:20 }}</td>
           <td>{{ entry.amount }}</td>
         </tr>
-      {% empty %}<tr><td colspan="7">No transactions yet.</td></tr>{% endfor %}
+      {% empty %}<tr><td colspan="5">No transactions yet.</td></tr>{% endfor %}
       </tbody>
     </table>
   </div>

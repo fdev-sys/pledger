@@ -906,6 +906,41 @@ class TransactionEditingTests(TestCase):
         page = self.client.get(reverse("account_list"))
         self.assertContains(page, 'class="account-link"')
 
+    def test_transaction_tables_show_colored_account_chips_without_type_or_details(self):
+        deposit = create_transaction(
+            user=self.user,
+            kind=Transaction.DEPOSIT,
+            account=self.cash,
+            amount=10,
+            narration="Deposit narration",
+            details="Deposit details should not be shown",
+        )
+        withdrawal = create_transaction(
+            user=self.user,
+            kind=Transaction.WITHDRAWAL,
+            account=self.bank,
+            amount=5,
+            narration="Withdrawal narration",
+            details="Withdrawal details should not be shown",
+        )
+        for url_name in ("transaction_list", "dashboard"):
+            with self.subTest(url_name=url_name):
+                response = self.client.get(reverse(url_name))
+                self.assertContains(
+                    response,
+                    '<span class="transaction-account transaction-account-deposit">Cash Account</span>',
+                    html=True,
+                )
+                self.assertContains(
+                    response,
+                    '<span class="transaction-account transaction-account-withdrawal">Bank</span>',
+                    html=True,
+                )
+                self.assertNotContains(response, deposit.details)
+                self.assertNotContains(response, withdrawal.details)
+                self.assertNotContains(response, "<th>Type</th>", html=True)
+                self.assertNotContains(response, "<th>Details</th>", html=True)
+
     def test_subtransactions_are_available_in_transaction_edit_menu(self):
         entry = create_transaction(
             user=self.user,

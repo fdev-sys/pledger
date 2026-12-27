@@ -232,7 +232,22 @@ tbody tr:hover td { background: var(--surface-raised); }
 }
 .transfer-account-source { background: #b42318; }
 .transfer-account-destination { background: #176b42; }
-.transfer-accounts-cell { padding-top: 3px; padding-bottom: 3px; }
+.transaction-account {
+  display: inline-block;
+  overflow: hidden;
+  max-width: 220px;
+  border-radius: 3px;
+  padding: 1px 5px;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 12px;
+  vertical-align: middle;
+  text-overflow: ellipsis;
+}
+.transaction-account-deposit { background: #176b42; }
+.transaction-account-withdrawal { background: #b42318; }
+.transaction-accounts-cell { padding-top: 3px; padding-bottom: 3px; }
 form p { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 12px; align-items: start; }
 form label { color: var(--text); font-size: 13px; font-weight: 500; }
 .breakdown-formset { border: 1px solid var(--border); border-radius: 6px; margin: 18px 0; padding: 14px; }
