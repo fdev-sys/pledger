@@ -1029,7 +1029,26 @@ class AccountViewGrantTests(TestCase):
             )
         )
         self.assertEqual(other_transaction.status_code, 410)
+        self.assertContains(
+            other_transaction,
+            "System detected suspicious behaviour",
+            status_code=410,
+        )
+        self.assertEqual(
+            other_transaction.headers["Clear-Site-Data"],
+            '"cache"',
+        )
+        cookie_name = f"pledger_view_{grant.access_id.hex}"
+        self.assertEqual(other_transaction.cookies[cookie_name].value, "")
+        grant.refresh_from_db()
+        self.assertIsNotNone(grant.revoked_at)
+        self.assertEqual(grant.revocation_reason, AccountViewGrant.REVOKED_SUSPICIOUS)
         self.assert_secured_shared_response(other_transaction)
+
+        denied_again = viewer.get(shared_url)
+        self.assertEqual(denied_again.status_code, 410)
+        owner_page = self.client.get(reverse("account_edit", args=(self.account.id,)))
+        self.assertContains(owner_page, "Revoked after suspicious activity")
 
         shared_again = Client().get(invite_path)
         self.assertEqual(shared_again.status_code, 410)
@@ -1040,6 +1059,42 @@ class AccountViewGrantTests(TestCase):
             reverse("attachment_download", args=(self.attachment.id,))
         )
         self.assertEqual(attachment_response.status_code, 302)
+
+    def test_shared_transfer_counterparty_sees_source_subtransactions(self):
+        destination = Account.objects.create(
+            user=self.owner,
+            account_code="TRANSFER-IN",
+            name="Transfer destination",
+        )
+        transfer = create_transfer(
+            user=self.owner,
+            source_account=self.account,
+            destination_account=destination,
+            amount=Decimal("25.00"),
+            narration="Shared transfer",
+        )
+        withdrawal = transfer.transactions.get(kind=Transaction.WITHDRAWAL)
+        deposit = transfer.transactions.get(kind=Transaction.DEPOSIT)
+        breakdown = TransactionBreakdown.objects.create(
+            transaction=withdrawal,
+            description="Shared allocation",
+            amount=Decimal("25.00"),
+        )
+        destination.active = True
+        destination.save(update_fields=("active",))
+        self.account = destination
+        grant, _, invite_path = self.create_invite()
+        viewer = Client()
+        viewer.get(invite_path)
+
+        response = viewer.get(
+            reverse("account_view_transaction", args=(grant.access_id, deposit.id))
+        )
+
+        self.assertContains(response, breakdown.description)
+        self.assertContains(response, breakdown.amount)
+        self.assertEqual(withdrawal.breakdowns.count(), 1)
+        self.assertEqual(deposit.breakdowns.count(), 0)
 
     def test_expired_revoked_and_missing_browser_access_are_unavailable(self):
         grant, _, invite_path = self.create_invite(1)

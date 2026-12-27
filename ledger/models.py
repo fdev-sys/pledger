@@ -176,6 +176,15 @@ class Account(models.Model):
 
 
 class AccountViewGrant(models.Model):
+    REVOKED_OWNER = "owner"
+    REVOKED_SUSPICIOUS = "suspicious"
+    REVOKED_ACCOUNT_CLOSED = "account_closed"
+    REVOCATION_REASONS = (
+        (REVOKED_OWNER, "Owner revoked"),
+        (REVOKED_SUSPICIOUS, "Suspicious activity"),
+        (REVOKED_ACCOUNT_CLOSED, "Account closed"),
+    )
+
     account = models.ForeignKey(
         Account,
         related_name="view_grants",
@@ -189,6 +198,11 @@ class AccountViewGrant(models.Model):
     access_expires_at = models.DateTimeField()
     consumed_at = models.DateTimeField(null=True, blank=True)
     revoked_at = models.DateTimeField(null=True, blank=True)
+    revocation_reason = models.CharField(
+        max_length=20,
+        choices=REVOCATION_REASONS,
+        blank=True,
+    )
     last_used_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 

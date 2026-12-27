@@ -54,6 +54,7 @@ urlpatterns = [
     path("accounts/<int:account_id>/view-access/create/", views.account_view_grant_create, name="account_view_grant_create"),
     path("accounts/<int:account_id>/view-access/<int:grant_id>/revoke/", views.account_view_grant_revoke, name="account_view_grant_revoke"),
     path("shared/accounts/invite/<str:token>/", views.account_view_invite, name="account_view_invite"),
+    path("shared/access-restricted/", views.shared_access_restricted, name="shared_access_restricted"),
     path("shared/accounts/<uuid:access_id>/", views.account_view_detail, name="account_view_detail"),
     path("shared/accounts/<uuid:access_id>/transactions/<int:entry_id>/", views.account_view_transaction, name="account_view_transaction"),
     path("hierarchy/", views.hierarchy, name="hierarchy"),

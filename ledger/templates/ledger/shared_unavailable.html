@@ -1,9 +1,27 @@
 {% extends "shared_base.html" %}
-{% block title %}View link unavailable | Pledger{% endblock %}
+{% block title %}{% if suspicious %}Access blocked | Pledger{% else %}View link unavailable | Pledger{% endif %}{% endblock %}
 {% block content %}
-<section class="box auth-box">
-  <h1>View link unavailable</h1>
-  <p>This invitation has expired, was already used, or was revoked.</p>
-  <p class="muted">Contact the account owner for a new view-only URL.</p>
+<section class="box auth-box message error">
+  {% if suspicious %}
+    <h1>System detected suspicious behaviour</h1>
+    <p>This view-only key was immediately revoked after an attempted access to a transaction outside the shared account.</p>
+    <p class="muted">Contact the account owner to request a new view-only URL.</p>
+  {% else %}
+    <h1>View link unavailable</h1>
+    <p>This invitation has expired, was already used, or was revoked.</p>
+    <p class="muted">Contact the account owner for a new view-only URL.</p>
+  {% endif %}
 </section>
+{% if suspicious %}
+<script>
+  if (window.history && window.history.replaceState) {
+    window.history.replaceState({}, document.title, "{% url 'shared_access_restricted' %}");
+  }
+  if ("caches" in window) {
+    window.caches.keys().then(function (keys) {
+      return Promise.all(keys.map(function (key) { return window.caches.delete(key); }));
+    }).catch(function () {});
+  }
+</script>
+{% endif %}
 {% endblock %}

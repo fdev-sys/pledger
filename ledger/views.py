@@ -833,9 +833,25 @@ def secure_shared_response(response):
     return response
 
 
-def shared_view_unavailable(request):
-    response = render(request, "ledger/shared_unavailable.html", status=410)
+def shared_view_unavailable(request, *, suspicious=False, grant=None):
+    response = render(
+        request,
+        "ledger/shared_unavailable.html",
+        {"suspicious": suspicious},
+        status=410,
+    )
+    if suspicious and grant is not None:
+        response.delete_cookie(
+            view_cookie_name(grant.access_id),
+            path=reverse("account_view_detail", args=(grant.access_id,)),
+            samesite="Strict",
+        )
+        response.headers["Clear-Site-Data"] = '"cache"'
     return secure_shared_response(response)
+
+
+def shared_access_restricted(request):
+    return shared_view_unavailable(request, suspicious=True)
 
 
 @login_required
@@ -893,7 +909,8 @@ def account_view_grant_revoke(request, account_id, grant_id):
     )
     if not grant.revoked_at:
         grant.revoked_at = timezone.now()
-        grant.save(update_fields=("revoked_at",))
+        grant.revocation_reason = AccountViewGrant.REVOKED_OWNER
+        grant.save(update_fields=("revoked_at", "revocation_reason"))
         messages.success(request, "View-only access revoked.")
     return redirect("account_edit", account_id=account_id)
 
@@ -999,8 +1016,13 @@ def account_view_transaction(request, access_id, entry_id):
         .first()
     )
     if entry is None:
-        return shared_view_unavailable(request)
-    breakdowns = list(entry.breakdowns.all())
+        if not grant.revoked_at:
+            grant.revoked_at = timezone.now()
+            grant.revocation_reason = AccountViewGrant.REVOKED_SUSPICIOUS
+            grant.save(update_fields=("revoked_at", "revocation_reason"))
+        return shared_view_unavailable(request, suspicious=True, grant=grant)
+    breakdown_entry = _subtransaction_entry(entry)
+    breakdowns = list(breakdown_entry.breakdowns.all()) if breakdown_entry else []
     breakdown_total = sum((item.amount for item in breakdowns), Decimal("0"))
     response = render(
         request,
@@ -1046,7 +1068,8 @@ def account_close(request, account_id):
         messages.error(request, error.messages[0])
     else:
         account.view_grants.filter(revoked_at__isnull=True).update(
-            revoked_at=timezone.now()
+            revoked_at=timezone.now(),
+            revocation_reason=AccountViewGrant.REVOKED_ACCOUNT_CLOSED,
         )
         messages.success(request, "Account closed permanently.")
     return redirect("account_detail", account_id=account.id)

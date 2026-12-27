@@ -59,7 +59,7 @@
             {% for grant in view_grants %}
               <tr>
                 <td>{{ grant.created_at|date:"Y-m-d H:i" }}</td>
-                <td>{% if grant.revoked_at %}Revoked{% elif grant.consumed_at %}Expires {{ grant.access_expires_at|date:"Y-m-d H:i" }}{% else %}{{ grant.access_days }} day{{ grant.access_days|pluralize }} after first use{% endif %}</td>
+                <td>{% if grant.revoked_at %}{% if grant.revocation_reason == 'suspicious' %}<strong>Revoked after suspicious activity</strong>{% elif grant.revocation_reason == 'account_closed' %}Revoked: account closed{% else %}Revoked{% endif %}{% elif grant.consumed_at %}Expires {{ grant.access_expires_at|date:"Y-m-d H:i" }}{% else %}{{ grant.access_days }} day{{ grant.access_days|pluralize }} after first use{% endif %}</td>
                 <td>{% if grant.revoked_at %}-{% elif grant.consumed_at %}Used {{ grant.consumed_at|date:"Y-m-d H:i" }}{% else %}One-time URL awaiting use{% endif %}</td>
                 <td>{% if not grant.revoked_at %}<form class="inline-form" method="post" action="{% url 'account_view_grant_revoke' account.id grant.id %}">{% csrf_token %}<button class="link-button danger-link" type="submit">Revoke</button></form>{% else %}-{% endif %}</td>
               </tr>
