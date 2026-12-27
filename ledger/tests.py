@@ -1436,6 +1436,19 @@ class LocalTransferHistoryTests(TestCase):
                 self.assertContains(response, self.transfer.public_id)
                 self.assertContains(response, "Cash Account")
                 self.assertContains(response, "Bank")
+                self.assertContains(response, "transfer-account-source")
+                self.assertContains(response, "transfer-account-destination")
+                self.assertContains(
+                    response,
+                    '<span class="transfer-account transfer-account-source">Cash Account</span>',
+                    html=True,
+                )
+                self.assertContains(
+                    response,
+                    '<span class="transfer-account transfer-account-destination">Bank</span>',
+                    html=True,
+                )
+                self.assertNotContains(response, "&rarr;")
         response = self.client.get(reverse("transactions_export"))
         rows = list(csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"))))
         self.assertEqual(len(rows), 1)
