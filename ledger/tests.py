@@ -921,6 +921,21 @@ class TransactionEditingTests(TestCase):
         self.assertContains(page, "SAP Fiori")
         self.assertContains(page, git_commit_label())
 
+    def test_user_can_persist_and_render_windows_98_theme(self):
+        response = self.client.post(reverse("preferences"), {
+            "theme": UserPreference.WIN98_THEME,
+            "attachment_limit_mb": "10",
+            "year_end_month": "12",
+            "year_end_day": "31",
+            "year_end_timezone": "UTC",
+        })
+        self.assertRedirects(response, reverse("preferences"), fetch_redirect_response=False)
+        preference = UserPreference.objects.get(user=self.user)
+        self.assertEqual(preference.theme, UserPreference.WIN98_THEME)
+        page = self.client.get(reverse("preferences"))
+        self.assertContains(page, 'data-design-theme="win98"', html=False)
+        self.assertContains(page, "Windows 98")
+
     def test_account_links_are_not_underlined(self):
         page = self.client.get(reverse("account_list"))
         self.assertContains(page, 'class="account-link"')

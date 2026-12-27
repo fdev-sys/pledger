@@ -865,9 +865,11 @@ class FinancialSnapshotEntry(models.Model):
 class UserPreference(models.Model):
     DEFAULT_THEME = "default"
     FIORI_THEME = "fiori"
+    WIN98_THEME = "win98"
     THEME_CHOICES = (
         (DEFAULT_THEME, "Default"),
         (FIORI_THEME, "SAP Fiori"),
+        (WIN98_THEME, "Windows 98"),
     )
 
     user = models.OneToOneField(

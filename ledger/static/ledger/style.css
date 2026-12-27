@@ -664,3 +664,349 @@ form p { margin: 10px 0; }
   .profile-preview { align-items: flex-start; }
   .snapshot-comparison-note { padding: 10px; }
 }
+
+/* Windows 98-inspired desktop theme. */
+html[data-design-theme="win98"],
+html[data-design-theme="win98"][data-theme="dark"] {
+  color-scheme: light;
+  --background: #008080;
+  --surface: #c0c0c0;
+  --surface-raised: #d4d0c8;
+  --surface-muted: #d4d0c8;
+  --text: #000000;
+  --muted: #404040;
+  --border: #808080;
+  --border-strong: #000000;
+  --control: #ffffff;
+  --accent: #000080;
+  --accent-foreground: #ffffff;
+  --accent-soft: #000080;
+  --danger: #a00000;
+  --danger-soft: #ffffdf;
+  --success: #006400;
+  --success-soft: #e8ffe8;
+  --focus: rgba(0, 0, 128, 0.24);
+  --shadow: none;
+}
+html[data-design-theme="win98"] body {
+  background: #008080;
+  font-family: "MS Sans Serif", Tahoma, "Segoe UI", sans-serif;
+  font-size: 12px;
+  line-height: 1.35;
+  image-rendering: pixelated;
+}
+html[data-design-theme="win98"] body::before { display: none; }
+html[data-design-theme="win98"] .app-shell {
+  grid-template-columns: 220px minmax(0, 1fr);
+  background: #008080;
+}
+html[data-design-theme="win98"] .sidebar {
+  width: 220px;
+  border: 2px solid;
+  border-color: #ffffff #404040 #404040 #ffffff;
+  background: #c0c0c0;
+  padding: 6px;
+  box-shadow: 1px 1px 0 #000000;
+}
+html[data-design-theme="win98"] .sidebar .brand {
+  min-height: 38px;
+  border: 2px solid;
+  border-color: #ffffff #808080 #808080 #ffffff;
+  margin-bottom: 6px;
+  padding: 4px 7px 6px;
+  background: #000080;
+  color: #ffffff;
+  font-size: 14px;
+}
+html[data-design-theme="win98"] .brand::before {
+  width: 22px;
+  height: 22px;
+  border: 2px solid;
+  border-color: #ffffff #000000 #000000 #ffffff;
+  border-radius: 0;
+  background: #00a0a0;
+  color: #ffffff;
+  font: 700 12px/1 "MS Sans Serif", Tahoma, sans-serif;
+}
+html[data-design-theme="win98"] .sidebar nav { gap: 1px; padding: 2px; }
+html[data-design-theme="win98"] .sidebar nav a {
+  min-height: 28px;
+  border: 1px solid transparent;
+  border-radius: 0;
+  padding: 4px 6px;
+  color: #000000;
+  font-size: 12px;
+}
+html[data-design-theme="win98"] .sidebar nav a:hover,
+html[data-design-theme="win98"] .sidebar nav a.active {
+  border-color: #000000 #ffffff #ffffff #000000;
+  background: #000080;
+  color: #ffffff;
+}
+html[data-design-theme="win98"] .nav-label {
+  padding: 8px 5px 3px;
+  color: #000080;
+  font-size: 10px;
+  text-shadow: 1px 1px #ffffff;
+}
+html[data-design-theme="win98"] .nav-mark {
+  width: 18px;
+  height: 18px;
+  border: 1px solid;
+  border-color: #ffffff #404040 #404040 #ffffff;
+  border-radius: 0;
+  background: #d4d0c8;
+  color: #000080;
+  font: 700 10px/1 "MS Sans Serif", Tahoma, sans-serif;
+}
+html[data-design-theme="win98"] nav a.active .nav-mark {
+  border-color: #ffffff #000000 #000000 #ffffff;
+  background: #ffff00;
+  color: #000000;
+}
+html[data-design-theme="win98"] .sidebar-user {
+  border: 2px solid;
+  border-color: #808080 #ffffff #ffffff #808080;
+  margin: 6px 0 0;
+  padding: 5px;
+  background: #d4d0c8;
+}
+html[data-design-theme="win98"] .user-avatar,
+html[data-design-theme="win98"] .profile-avatar {
+  border: 2px solid;
+  border-color: #808080 #ffffff #ffffff #808080;
+  border-radius: 0;
+  background: #ffffff;
+  color: #000080;
+  font-family: "MS Sans Serif", Tahoma, sans-serif;
+}
+html[data-design-theme="win98"] .workspace {
+  min-height: 100vh;
+  background: #008080;
+}
+html[data-design-theme="win98"] .topbar,
+html[data-design-theme="win98"] .site-header {
+  height: 34px;
+  min-height: 34px;
+  border: 2px solid;
+  border-color: #ffffff #404040 #404040 #ffffff;
+  background: #000080;
+  padding: 3px 5px;
+  color: #ffffff;
+  backdrop-filter: none;
+  box-shadow: none;
+}
+html[data-design-theme="win98"] .topbar-path,
+html[data-design-theme="win98"] .auth-header .muted,
+html[data-design-theme="win98"] .mobile-brand {
+  color: #ffffff;
+}
+html[data-design-theme="win98"] .topbar-path,
+html[data-design-theme="win98"] .auth-header .muted {
+  font-size: 12px;
+  font-weight: 700;
+}
+html[data-design-theme="win98"] .topbar-status {
+  min-width: 24px;
+  border: 2px solid;
+  border-color: #808080 #ffffff #ffffff #808080;
+  border-radius: 0;
+  background: #c0c0c0;
+  color: #000000;
+  font: 10px/1.2 "MS Sans Serif", Tahoma, sans-serif;
+}
+html[data-design-theme="win98"] .workspace main,
+html[data-design-theme="win98"] .auth-main {
+  max-width: none;
+  padding: 16px 16px 48px;
+}
+html[data-design-theme="win98"] .box,
+html[data-design-theme="win98"] .auth-box,
+html[data-design-theme="win98"] .message,
+html[data-design-theme="win98"] .snapshot-comparison-note {
+  border: 2px solid;
+  border-color: #ffffff #404040 #404040 #ffffff;
+  border-radius: 0;
+  background: #c0c0c0;
+  box-shadow: 1px 1px 0 #000000;
+}
+html[data-design-theme="win98"] .auth-box { margin-top: 64px; }
+html[data-design-theme="win98"] main > .page-heading,
+html[data-design-theme="win98"] .box > .page-heading:first-child {
+  min-height: 30px;
+  border: 2px solid;
+  border-color: #ffffff #404040 #404040 #ffffff;
+  margin: -2px -2px 14px;
+  padding: 3px 4px;
+  background: linear-gradient(90deg, #000080, #1084d0);
+  color: #ffffff;
+}
+html[data-design-theme="win98"] .page-heading h1,
+html[data-design-theme="win98"] .box > .page-heading:first-child h1 {
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+}
+html[data-design-theme="win98"] h2 {
+  border: 0;
+  color: #000000;
+  font-size: 12px;
+  font-weight: 700;
+}
+html[data-design-theme="win98"] .box > h2 {
+  margin: -14px -14px 10px;
+  padding: 4px 6px;
+  background: linear-gradient(90deg, #000080, #1084d0);
+  color: #ffffff;
+  font-size: 12px;
+}
+html[data-design-theme="win98"] .page-heading p,
+html[data-design-theme="win98"] .muted { color: inherit; }
+html[data-design-theme="win98"] .page-heading .muted { color: #ffffff; }
+html[data-design-theme="win98"] button,
+html[data-design-theme="win98"] .button,
+html[data-design-theme="win98"] button.secondary,
+html[data-design-theme="win98"] .button.secondary {
+  min-height: 28px;
+  border: 2px solid;
+  border-color: #ffffff #000000 #000000 #ffffff;
+  border-radius: 0;
+  background: #c0c0c0;
+  color: #000000;
+  padding: 4px 10px;
+  box-shadow: 1px 1px 0 #808080;
+  font-size: 12px;
+  font-weight: 400;
+}
+html[data-design-theme="win98"] button:hover,
+html[data-design-theme="win98"] .button:hover { opacity: 1; }
+html[data-design-theme="win98"] button:active,
+html[data-design-theme="win98"] .button:active {
+  border-color: #000000 #ffffff #ffffff #000000;
+  transform: translate(1px, 1px);
+  box-shadow: none;
+}
+html[data-design-theme="win98"] button.danger {
+  border-color: #ffffff #400000 #400000 #ffffff;
+  background: #c0c0c0;
+  color: #a00000;
+}
+html[data-design-theme="win98"] .link-button {
+  min-height: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: #000080;
+  box-shadow: none;
+  text-decoration: underline;
+}
+html[data-design-theme="win98"] input,
+html[data-design-theme="win98"] select,
+html[data-design-theme="win98"] textarea {
+  min-height: 27px;
+  border: 2px solid;
+  border-color: #808080 #ffffff #ffffff #808080;
+  border-radius: 0;
+  background: #ffffff;
+  color: #000000;
+  padding: 3px 5px;
+  box-shadow: inset 1px 1px 0 #000000;
+  font-size: 12px;
+}
+html[data-design-theme="win98"] input[type="checkbox"] {
+  width: 13px;
+  min-height: 13px;
+  height: 13px;
+  accent-color: #000080;
+}
+html[data-design-theme="win98"] input:focus,
+html[data-design-theme="win98"] select:focus,
+html[data-design-theme="win98"] textarea:focus,
+html[data-design-theme="win98"] button:focus-visible,
+html[data-design-theme="win98"] .button:focus-visible,
+html[data-design-theme="win98"] a:focus-visible {
+  outline: 1px dotted #000000;
+  outline-offset: -4px;
+  box-shadow: none;
+}
+html[data-design-theme="win98"] .table-wrap {
+  border: 2px solid;
+  border-color: #808080 #ffffff #ffffff #808080;
+  border-radius: 0;
+  background: #ffffff;
+}
+html[data-design-theme="win98"] table { background: #ffffff; }
+html[data-design-theme="win98"] th,
+html[data-design-theme="win98"] td {
+  border-right: 1px solid #c0c0c0;
+  border-bottom: 1px solid #c0c0c0;
+  font-size: 12px;
+}
+html[data-design-theme="win98"] th {
+  border: 1px solid;
+  border-color: #ffffff #404040 #404040 #ffffff;
+  background: #c0c0c0;
+  color: #000000;
+  font-size: 11px;
+  text-transform: none;
+}
+html[data-design-theme="win98"] tbody tr:hover td { background: #000080; color: #ffffff; }
+html[data-design-theme="win98"] tbody tr:hover td a { color: #ffffff; }
+html[data-design-theme="win98"] .badge,
+html[data-design-theme="win98"] .topbar-status {
+  border-radius: 0;
+  font-size: 10px;
+}
+html[data-design-theme="win98"] .badge { background: #ffffff; color: #000000; }
+html[data-design-theme="win98"] .badge-confirmed { color: #006400; }
+html[data-design-theme="win98"] .segmented-control {
+  border: 2px solid;
+  border-color: #808080 #ffffff #ffffff #808080;
+  border-radius: 0;
+  background: #c0c0c0;
+  padding: 2px;
+}
+html[data-design-theme="win98"] .segmented-control a {
+  border: 1px solid transparent;
+  border-radius: 0;
+  color: #000000;
+}
+html[data-design-theme="win98"] .segmented-control a:hover,
+html[data-design-theme="win98"] .segmented-control a.active {
+  border-color: #000000 #ffffff #ffffff #000000;
+  background: #ffffff;
+  color: #000080;
+  box-shadow: none;
+}
+html[data-design-theme="win98"] .summary-grid .box strong,
+html[data-design-theme="win98"] .project-metrics strong {
+  color: #000080;
+  font: 700 20px/1.2 "Courier New", monospace;
+}
+html[data-design-theme="win98"] .summary-grid .box span,
+html[data-design-theme="win98"] .project-metrics span { color: #000000; }
+html[data-design-theme="win98"] .transaction-account,
+html[data-design-theme="win98"] .transfer-account {
+  border: 1px solid #000000;
+  border-radius: 0;
+  font-size: 10px;
+}
+html[data-design-theme="win98"] .message.error { color: #a00000; }
+html[data-design-theme="win98"] .message.success { color: #006400; }
+html[data-design-theme="win98"] .auth-header .header-inner { min-height: 30px; padding: 0 8px; }
+html[data-design-theme="win98"] .auth-header .brand { color: #ffffff; }
+
+@media (max-width: 800px) {
+  html[data-design-theme="win98"] .app-shell { display: block; }
+  html[data-design-theme="win98"] .sidebar {
+    position: static;
+    width: auto;
+    padding: 4px;
+  }
+  html[data-design-theme="win98"] .sidebar nav { padding: 0; }
+  html[data-design-theme="win98"] .sidebar nav a { min-height: 25px; }
+  html[data-design-theme="win98"] .topbar { height: 32px; }
+  html[data-design-theme="win98"] .workspace main { padding: 10px 8px 36px; }
+  html[data-design-theme="win98"] main > .page-heading { margin-bottom: 10px; }
+  html[data-design-theme="win98"] .box > h2 { margin: -10px -10px 8px; }
+}
