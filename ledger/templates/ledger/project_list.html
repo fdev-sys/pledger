@@ -13,8 +13,10 @@
 <section class="project-grid">
   {% for project in projects %}
   <article class="box project-card">
-    <div class="project-card-head"><span class="muted">{% if project.active %}Active{% else %}Archived{% endif %}</span></div>
-    <h2><a href="{% url 'project_detail' project.id %}">{{ project.name }}</a></h2>
+    <div class="project-card-title">
+      <h2><a href="{% url 'project_detail' project.id %}">{{ project.name }}</a></h2>
+      <span class="muted">{% if project.active %}Active{% else %}Archived{% endif %}</span>
+    </div>
     <p class="muted">{{ project.description|default:"No description"|truncatechars:120 }}</p>
     <div class="project-metrics">
       <div><span>Funded</span><strong>{{ project.funded_amount }}</strong></div>

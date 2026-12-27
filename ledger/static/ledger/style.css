@@ -189,7 +189,9 @@ h3 { font-size: 14px; }
 .project-card { display: flex; flex-direction: column; margin: 0; }
 .project-card h2 { margin: 14px 0 6px; font-size: 17px; }
 .project-card h2 a { text-decoration: none; }
-.project-card-head { min-height: 18px; display: flex; align-items: center; justify-content: flex-end; }
+.project-card-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.project-card-title h2 { min-width: 0; }
+.project-card-title .muted { flex: 0 0 auto; white-space: nowrap; }
 .project-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; border-top: 1px solid var(--border); margin: auto 0 14px; padding-top: 14px; }
 .project-metrics span, .project-metrics strong { display: block; }
 .project-metrics span { color: var(--muted); font-size: 11px; }
@@ -836,7 +838,9 @@ html[data-design-theme="win98"] .box > .page-heading:first-child {
   color: #ffffff;
 }
 html[data-design-theme="win98"] .page-heading h1,
-html[data-design-theme="win98"] .box > .page-heading:first-child h1 {
+html[data-design-theme="win98"] .box > .page-heading:first-child h1,
+html[data-design-theme="win98"] .box > .page-heading:first-child h2 {
+  margin-bottom: 0;
   color: #ffffff;
   font-size: 13px;
   font-weight: 700;
