@@ -17,7 +17,7 @@ Open `http://127.0.0.1:8000/`. A normal account can also be created at `/signup/
 
 ## Features
 
-- Per-user accounts, owners, groups, transactions, transfers, attachments, and reports
+- Per-user accounts, owners, groups, transactions, transfers, and attachments
 - Set or edit a transaction or new transfer's date and time; leave it blank to use the current time
 - View an account's deposits, withdrawals, and fees side by side and export its T-account as CSV
 - Optionally reset an account at financial year-end with an automatic, recalculated closing entry

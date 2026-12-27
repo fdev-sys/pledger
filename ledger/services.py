@@ -64,7 +64,8 @@ def public_transaction_id(occurred_at):
 
 @transaction.atomic
 def create_transaction(
-    *, user, kind, account, amount, narration, fee=0, label="general", occurred_at=None
+    *, user, kind, account, amount, narration, details="", fee=0, label="general",
+    occurred_at=None
 ):
     account = Account.objects.select_for_update().get(pk=account.pk)
     amount = Decimal(str(amount))
@@ -79,6 +80,7 @@ def create_transaction(
         amount=amount,
         fee=fee,
         narration=str(narration).strip(),
+        details=str(details).strip(),
         label=label,
         account=account,
     )
@@ -88,7 +90,8 @@ def create_transaction(
 
 
 def update_transaction(
-    entry, *, kind, account, amount, narration, occurred_at, fee=0, label="general"
+    entry, *, kind, account, amount, narration, occurred_at, details="", fee=0,
+    label="general"
 ):
     if entry.transfer_id:
         raise ValidationError("Transfer entries cannot be edited independently.")
@@ -98,6 +101,7 @@ def update_transaction(
     entry.amount = Decimal(str(amount))
     entry.fee = Decimal(str(fee or 0))
     entry.narration = str(narration).strip()
+    entry.details = str(details).strip()
     entry.label = label
     entry.occurred_at = occurred_at if occurred_at is not None else timezone.now()
     entry.full_clean()
@@ -107,7 +111,7 @@ def update_transaction(
 
 @transaction.atomic
 def create_transfer(
-    *, user, source_account, destination_account, amount, narration, fee=0,
+    *, user, source_account, destination_account, amount, narration, details="", fee=0,
     label="general", occurred_at=None,
 ):
     source_account = Account.objects.select_for_update().get(pk=source_account.pk)
@@ -124,6 +128,7 @@ def create_transfer(
         fee=fee,
         label=label,
         narration=str(narration).strip(),
+        details=str(details).strip(),
         source_account=source_account,
         destination_account=destination_account,
     )
@@ -138,6 +143,7 @@ def create_transfer(
         amount=amount,
         fee=fee,
         narration=transfer.narration,
+        details=transfer.details,
         label=label,
         account=source_account,
         transfer=transfer,
@@ -150,6 +156,7 @@ def create_transfer(
         amount=amount,
         fee=0,
         narration=transfer.narration,
+        details=transfer.details,
         label=label,
         account=destination_account,
         transfer=transfer,
@@ -163,7 +170,8 @@ def create_transfer(
 
 @transaction.atomic
 def update_local_transfer(
-    transfer, *, source_account, destination_account, amount, fee, label, narration, occurred_at
+    transfer, *, source_account, destination_account, amount, fee, label, narration,
+    occurred_at, details=""
 ):
     transfer = Transfer.objects.select_for_update().get(pk=transfer.pk)
     source_account = Account.objects.select_for_update().get(pk=source_account.pk)
@@ -180,6 +188,7 @@ def update_local_transfer(
     transfer.fee = Decimal(str(fee))
     transfer.label = label
     transfer.narration = str(narration).strip()
+    transfer.details = str(details).strip()
     transfer.occurred_at = occurred_at if occurred_at is not None else timezone.now()
     transfer.full_clean()
     for entry, account, entry_fee in (
@@ -192,6 +201,7 @@ def update_local_transfer(
         entry.fee = entry_fee
         entry.label = transfer.label
         entry.narration = transfer.narration
+        entry.details = transfer.details
         entry.occurred_at = transfer.occurred_at
         entry.full_clean()
     transfer.save()
@@ -572,6 +582,7 @@ def filtered_transactions(user, filters):
         queryset = queryset.filter(
             Q(public_id__icontains=search)
             | Q(narration__icontains=search)
+            | Q(details__icontains=search)
             | Q(account__name__icontains=search)
             | Q(account__account_code__icontains=search)
             | Q(account__owner__name__icontains=search)

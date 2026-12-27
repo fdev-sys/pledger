@@ -189,6 +189,7 @@ class Transfer(models.Model):
     fee = models.DecimalField(max_digits=18, decimal_places=2, default=0)
     label = models.CharField(max_length=20, choices=LABEL_CHOICES, default="general")
     narration = models.CharField(max_length=500)
+    details = models.TextField(blank=True, default="")
     source_account = models.ForeignKey(
         Account, related_name="outgoing_transfers", on_delete=models.PROTECT
     )
@@ -235,6 +236,7 @@ class Transaction(models.Model):
     amount = models.DecimalField(max_digits=18, decimal_places=2)
     fee = models.DecimalField(max_digits=18, decimal_places=2, default=0)
     narration = models.CharField(max_length=500)
+    details = models.TextField(blank=True, default="")
     label = models.CharField(max_length=20, choices=Transfer.LABEL_CHOICES, default="general")
     account = models.ForeignKey(Account, related_name="transactions", on_delete=models.PROTECT)
     transfer = models.ForeignKey(

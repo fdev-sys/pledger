@@ -332,6 +332,39 @@ class LedgerServiceTests(TestCase):
             reverse("account_archive", args=(self.bank.id,)),
         )
 
+    def test_default_account_allows_only_name_to_be_changed(self):
+        self.client.force_login(self.user)
+        cash = Account.objects.get(user=self.user, account_code="CASH")
+        edit_url = reverse("account_edit", args=(cash.id,))
+
+        edit_page = self.client.get(edit_url)
+        form = edit_page.context["form"]
+        self.assertFalse(form.fields["name"].disabled)
+        self.assertTrue(form.fields["account_code"].disabled)
+        self.assertTrue(form.fields["account_type"].disabled)
+        self.assertTrue(form.fields["opening_deposit"].disabled)
+        self.assertTrue(form.fields["opening_withdrawal"].disabled)
+        self.assertTrue(form.fields["owner"].disabled)
+        self.assertTrue(form.fields["group"].disabled)
+        self.assertTrue(form.fields["annual_reset"].disabled)
+
+        response = self.client.post(edit_url, {
+            "name": "Petty Cash",
+            "account_code": "WALLET",
+            "account_type": Account.LIABILITY,
+            "opening_deposit": "999",
+            "opening_withdrawal": "999",
+            "annual_reset": "on",
+        })
+        self.assertRedirects(response, reverse("account_list"))
+        cash.refresh_from_db()
+        self.assertEqual(cash.name, "Petty Cash")
+        self.assertEqual(cash.account_code, "CASH")
+        self.assertEqual(cash.account_type, Account.ENTITY)
+        self.assertEqual(cash.opening_deposit, Decimal("0"))
+        self.assertEqual(cash.opening_withdrawal, Decimal("0"))
+        self.assertFalse(cash.annual_reset)
+
     def test_accounts_can_be_archived_unarchived_and_closed_at_zero_balance(self):
         self.client.force_login(self.user)
         archive_url = reverse("account_archive", args=(self.bank.id,))
@@ -506,7 +539,7 @@ class LedgerServiceTests(TestCase):
 
         for url_name in (
             "dashboard", "account_list", "hierarchy", "transaction_list",
-            "reports", "preferences",
+            "preferences",
         ):
             with self.subTest(url_name=url_name):
                 response = self.client.get(reverse(url_name))
@@ -1198,6 +1231,85 @@ class TransactionEditingTests(TestCase):
         self.assertEqual(entry.kind, Transaction.WITHDRAWAL)
         self.assertEqual(entry.label, "expense")
         self.assertEqual(self.cash.current_balance, Decimal("-27"))
+
+    def test_transaction_details_support_long_text_and_are_searchable_and_exported(self):
+        long_details = "Invoice notes for " + ("a lengthy description " * 40)
+        response = self.client.post(reverse("transaction_create"), {
+            "kind": Transaction.DEPOSIT,
+            "account": self.cash.id,
+            "amount": "125.00",
+            "fee": "0",
+            "label": "general",
+            "narration": "Client payment",
+            "details": long_details,
+            "occurred_at": "",
+        })
+        entry = Transaction.objects.get(narration="Client payment")
+        self.assertRedirects(
+            response,
+            reverse("transaction_detail", args=(entry.id,)),
+        )
+        self.assertEqual(entry.details, long_details.strip())
+        self.assertContains(self.client.get(
+            reverse("transaction_detail", args=(entry.id,))
+        ), "Invoice notes")
+
+        search_response = self.client.get(
+            reverse("transaction_list"),
+            {"search": "lengthy description"},
+        )
+        self.assertEqual(list(search_response.context["transactions"]), [entry])
+
+        export = self.client.get(reverse("transactions_export"))
+        rows = list(csv.DictReader(io.StringIO(export.content.decode("utf-8-sig"))))
+        self.assertEqual(rows[0]["Details"], long_details.strip())
+
+        old_entry = create_transaction(
+            user=self.user,
+            kind=Transaction.WITHDRAWAL,
+            account=self.cash,
+            amount=10,
+            narration="Old transaction",
+        )
+        self.assertEqual(old_entry.details, "")
+
+    def test_transfer_details_are_kept_in_sync_when_edited(self):
+        transfer = create_transfer(
+            user=self.user,
+            source_account=self.cash,
+            destination_account=self.bank,
+            amount=10,
+            narration="Move funds",
+            details="Original transfer details",
+        )
+        self.assertEqual(
+            list(transfer.transactions.values_list("details", flat=True)),
+            ["Original transfer details", "Original transfer details"],
+        )
+        withdrawal = transfer.transactions.get(kind=Transaction.WITHDRAWAL)
+        response = self.client.post(
+            reverse("transaction_edit", args=(withdrawal.id,)),
+            {
+                "source_account": self.cash.id,
+                "destination_account": self.bank.id,
+                "amount": "10",
+                "fee": "0",
+                "label": "general",
+                "narration": "Move funds",
+                "details": "Updated transfer details",
+                "occurred_at": "",
+            },
+        )
+        self.assertRedirects(
+            response,
+            reverse("transaction_detail", args=(withdrawal.id,)),
+        )
+        transfer.refresh_from_db()
+        self.assertEqual(transfer.details, "Updated transfer details")
+        self.assertEqual(
+            set(transfer.transactions.values_list("details", flat=True)),
+            {"Updated transfer details"},
+        )
 
     def test_local_transfer_edit_updates_both_entries_and_preserves_ids(self):
         transfer = create_transfer(

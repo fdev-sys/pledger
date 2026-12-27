@@ -16,6 +16,7 @@
   <p><strong>Amount</strong><br>{% if entry.transfer %}{{ entry.transfer.amount }}{% else %}{{ entry.signed_amount }}{% endif %}</p>
   <p><strong>Fee</strong><br>{% if entry.transfer %}{{ entry.transfer.fee }}{% else %}{{ entry.fee }}{% endif %}</p>
   <p><strong>Narration</strong><br>{{ entry.narration }}</p>
+  <p><strong>Details</strong><br>{{ entry.details|default:"-"|linebreaksbr }}</p>
   {% if entry.transfer %}<p><strong>Transfer</strong><br>{{ entry.transfer.source_account }} to {{ entry.transfer.destination_account }}</p>{% endif %}
   {% if project_funding %}<p><strong>Project funding</strong><br><a href="{% url 'project_detail' project_funding.project.id %}">{{ project_funding.project }}</a></p>{% endif %}
 </section>

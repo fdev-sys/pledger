@@ -23,7 +23,6 @@
         <a class="{% if request.resolver_match.url_name == 'transaction_list' or request.resolver_match.url_name == 'transaction_create' or request.resolver_match.url_name == 'transaction_edit' or request.resolver_match.url_name == 'transaction_detail' %}active{% endif %}" href="{% url 'transaction_list' %}"><span class="nav-mark">T</span>Transactions</a>
         <a class="{% if request.resolver_match.url_name == 'transfer_create' %}active{% endif %}" href="{% url 'transfer_create' %}"><span class="nav-mark">+</span>New transfer</a>
         <span class="nav-label">System</span>
-        <a class="{% if request.resolver_match.url_name == 'reports' %}active{% endif %}" href="{% url 'reports' %}"><span class="nav-mark">B</span>Reports</a>
         <a class="{% if request.resolver_match.url_name == 'profile_settings' or request.resolver_match.url_name == 'password_change' %}active{% endif %}" href="{% url 'profile_settings' %}"><span class="nav-mark">P</span>Profile</a>
         <a class="{% if request.resolver_match.url_name == 'preferences' %}active{% endif %}" href="{% url 'preferences' %}"><span class="nav-mark">S</span>Settings</a>
       </nav>

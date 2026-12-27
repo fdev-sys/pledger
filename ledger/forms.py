@@ -130,14 +130,20 @@ class AccountForm(forms.ModelForm):
         self.fields["owner"].queryset = AccountOwner.objects.filter(user=user, active=True)
         self.fields["group"].queryset = AccountGroup.objects.filter(user=user, active=True)
         self.fields["account_code"].required = not self.instance.protected
-        self.fields["name"].required = not self.instance.protected
         self.fields["annual_reset"].help_text = (
             "Starts at the next year-end configured in Settings."
         )
         if self.instance.protected:
-            self.fields["account_code"].disabled = True
-            self.fields["name"].disabled = True
-            self.fields["account_type"].disabled = True
+            for field_name in (
+                "account_code",
+                "account_type",
+                "opening_deposit",
+                "opening_withdrawal",
+                "owner",
+                "group",
+                "annual_reset",
+            ):
+                self.fields[field_name].disabled = True
 
     def clean_account_code(self):
         account_code = self.cleaned_data["account_code"].strip().upper()
@@ -163,6 +169,11 @@ class TransactionForm(forms.Form):
     fee = forms.DecimalField(max_digits=18, decimal_places=2, min_value=0, initial=0)
     label = forms.ChoiceField(choices=Transfer.LABEL_CHOICES)
     narration = forms.CharField(max_length=500, widget=forms.Textarea(attrs={"rows": 3}))
+    details = forms.CharField(
+        required=False,
+        widget=forms.Textarea(attrs={"rows": 5}),
+        help_text="Optional extended description.",
+    )
 
     def __init__(self, *args, user=None, current_account=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -184,6 +195,11 @@ class TransferForm(forms.Form):
     fee = forms.DecimalField(max_digits=18, decimal_places=2, min_value=0, initial=0)
     label = forms.ChoiceField(choices=Transfer.LABEL_CHOICES)
     narration = forms.CharField(max_length=500, widget=forms.Textarea(attrs={"rows": 3}))
+    details = forms.CharField(
+        required=False,
+        widget=forms.Textarea(attrs={"rows": 5}),
+        help_text="Optional extended description.",
+    )
 
     def __init__(self, *args, user=None, **kwargs):
         super().__init__(*args, **kwargs)

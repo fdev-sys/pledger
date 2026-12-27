@@ -18,7 +18,7 @@
   <h2>Recent transactions</h2>
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Date</th><th>ID</th><th>Account</th><th>Type</th><th>Narration</th><th>Amount</th></tr></thead>
+      <thead><tr><th>Date</th><th>ID</th><th>Account</th><th>Type</th><th>Narration</th><th>Details</th><th>Amount</th></tr></thead>
       <tbody>
       {% for entry in recent %}
         <tr>
@@ -27,9 +27,10 @@
           <td>{% if entry.transfer %}{{ entry.transfer.source_account }} &rarr; {{ entry.transfer.destination_account }}{% else %}{{ entry.account }}{% endif %}</td>
           <td>{% if entry.closing_boundary %}<span class="badge badge-muted">Year-end closing</span>{% elif entry.transfer %}<span class="badge badge-muted">Local transfer</span>{% else %}{{ entry.display_kind }}{% endif %}</td>
           <td>{{ entry.narration }}</td>
+          <td>{{ entry.details|truncatewords:20 }}</td>
           <td>{{ entry.amount }}</td>
         </tr>
-      {% empty %}<tr><td colspan="6">No transactions yet.</td></tr>{% endfor %}
+      {% empty %}<tr><td colspan="7">No transactions yet.</td></tr>{% endfor %}
       </tbody>
     </table>
   </div>

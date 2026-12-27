@@ -13,6 +13,7 @@
     <p>{{ form.fee.errors }}{{ form.fee.label_tag }} {{ form.fee }}</p>
     <p>{{ form.label.errors }}{{ form.label.label_tag }} {{ form.label }}</p>
     <p>{{ form.narration.errors }}{{ form.narration.label_tag }} {{ form.narration }}</p>
+    <p>{{ form.details.errors }}{{ form.details.label_tag }} {{ form.details }} <span class="helptext">{{ form.details.help_text }}</span></p>
     <div class="actions"><button type="submit">Submit transfer</button><a class="button secondary" href="{% url 'transaction_list' %}">Cancel</a></div>
   </form>
 </section>

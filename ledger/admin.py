@@ -35,7 +35,7 @@ class AccountAdmin(admin.ModelAdmin):
 class TransactionAdmin(admin.ModelAdmin):
     list_display = ("public_id", "occurred_at", "kind", "account", "amount", "fee")
     list_filter = ("kind", "label", "user")
-    search_fields = ("public_id", "narration", "account__account_code")
+    search_fields = ("public_id", "narration", "details", "account__account_code")
 
     def has_change_permission(self, request, obj=None):
         return not (obj and obj.closing_boundary) and super().has_change_permission(request, obj)

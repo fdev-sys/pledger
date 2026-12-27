@@ -974,6 +974,7 @@ def transaction_edit(request, entry_id):
             "fee": transfer.fee,
             "label": transfer.label,
             "narration": transfer.narration,
+            "details": transfer.details,
         }
         form = LocalTransferEditForm(
             request.POST or None, user=request.user, transfer=transfer, initial=initial
@@ -1003,6 +1004,7 @@ def transaction_edit(request, entry_id):
         "fee": entry.fee,
         "label": entry.label,
         "narration": entry.narration,
+        "details": entry.details,
     }
     form = TransactionForm(
         request.POST or None, user=request.user, current_account=entry.account, initial=initial
@@ -1547,17 +1549,6 @@ def snapshot_export(request, snapshot_id):
 
 
 @login_required
-def reports(request):
-    preference = ensure_user_setup(request.user)
-    accounts = Account.objects.filter(user=request.user).select_related("owner", "group")
-    return render(
-        request,
-        "ledger/reports.html",
-        {"accounts": accounts, "summary": ledger_summary(request.user), "preference": preference},
-    )
-
-
-@login_required
 def transactions_export(request):
     filters = TransactionFilterForm(request.GET or None, user=request.user)
     values = filters.cleaned_data if filters.is_valid() else {}
@@ -1568,7 +1559,8 @@ def transactions_export(request):
     writer = csv.writer(response)
     writer.writerow((
         "Transaction ID", "Date and time", "Type", "Amount", "Fee", "Narration",
-        "Label", "Account", "Account number", "Owner", "Group", "Counterparty account", "Transfer ID",
+        "Details", "Label", "Account", "Account number", "Owner", "Group",
+        "Counterparty account", "Transfer ID",
     ))
     for entry in rows:
         counterparty_account = ""
@@ -1586,6 +1578,7 @@ def transactions_export(request):
             entry.amount,
             entry.transfer.fee if entry.transfer_id else entry.fee,
             entry.narration,
+            entry.details,
             entry.label,
             entry.account.name,
             entry.account.account_code,
@@ -1593,30 +1586,6 @@ def transactions_export(request):
             entry.account.group.name if entry.account.group else "",
             counterparty_account,
             entry.transfer.public_id if entry.transfer_id else "",
-        ))
-    return response
-
-
-@login_required
-def balances_export(request):
-    response = HttpResponse(content_type="text/csv; charset=utf-8")
-    response["Content-Disposition"] = 'attachment; filename="account-balances.csv"'
-    response.write("\ufeff")
-    writer = csv.writer(response)
-    writer.writerow((
-        "Account number", "Account name", "Account type", "Owner", "Group",
-        "Opening balance", "Current balance", "Status",
-    ))
-    for account in Account.objects.filter(user=request.user).select_related("owner", "group"):
-        writer.writerow((
-            account.account_code,
-            account.name,
-            account.account_type,
-            account.owner.name if account.owner else "",
-            account.group.name if account.group else "",
-            account.opening_balance,
-            account.current_balance,
-            "Active" if account.active else "Archived",
         ))
     return response
 
