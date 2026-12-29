@@ -49,6 +49,14 @@ class ConversationConsumer(AsyncJsonWebsocketConsumer):
             }
         )
 
+    async def financial_request_updated(self, event):
+        await self.send_json(
+            {
+                "type": "financial_request.updated",
+                "financial_request": event["financial_request"],
+            }
+        )
+
     @database_sync_to_async
     def _conversation_available(self, user_id):
         return Conversation.objects.filter(

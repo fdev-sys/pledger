@@ -34,8 +34,10 @@ with patch.dict(os.environ, {"DJANGO_RUN_MIGRATIONS_ON_STARTUP": "0"}):
 from .models import (
     Account,
     AccountGroup,
+    AccountShare,
     AccountOwner,
     AccountViewGrant,
+    ChatAttachment,
     Contact,
     Conversation,
     FinancialSnapshot,
@@ -46,6 +48,7 @@ from .models import (
     InvestmentBalanceAccount,
     InvestmentBalanceAdjustment,
     InvestmentPayout,
+    FinancialRequest,
     Message,
     Project,
     ProjectAccount,
@@ -78,6 +81,7 @@ from .services import (
     safe_attachment_name,
     safe_response_content_type,
     send_message,
+    update_transaction,
 )
 from .year_end import process_due_year_ends
 from .api_keys import create_api_key
@@ -459,6 +463,321 @@ class ConversationRealtimeTests(TransactionTestCase):
         self.assertEqual(response.json()["messages"][0]["body"], message.body)
         message.refresh_from_db()
         self.assertIsNotNone(message.read_at)
+
+
+class FinancialRequestTests(TestCase):
+    def setUp(self):
+        self.owner = get_user_model().objects.create_user(
+            "request-owner",
+            password="password",
+        )
+        self.contributor = get_user_model().objects.create_user(
+            "request-contributor",
+            password="password",
+        )
+        self.stranger = get_user_model().objects.create_user(
+            "request-stranger",
+            password="password",
+        )
+        self.account = Account.objects.create(
+            user=self.owner,
+            account_code="SHARED",
+            name="Shared account",
+        )
+        self.entry = create_transaction(
+            user=self.owner,
+            account=self.account,
+            kind=Transaction.WITHDRAWAL,
+            amount="100.00",
+            narration="Shared receipt",
+        )
+        user_a, user_b = Contact.user_pair(self.owner, self.contributor)
+        self.contact = Contact.objects.create(
+            requester=self.owner,
+            user_a=user_a,
+            user_b=user_b,
+            status=Contact.ACCEPTED,
+        )
+        self.conversation = Conversation.objects.create(contact=self.contact)
+        self.share = AccountShare.objects.create(
+            account=self.account,
+            user=self.contributor,
+            granted_by=self.owner,
+            role=AccountShare.CONTRIBUTOR,
+        )
+        self.client.force_login(self.contributor)
+
+    def submit_request(self, **overrides):
+        payload = {
+            "action": "financial_request",
+            "request_type": FinancialRequest.SUBTRANSACTION,
+            "account": self.account.id,
+            "transaction_id": self.entry.public_id,
+            "description": "Materials",
+            "amount": "35.00",
+            "kind": "",
+            "details": "Purchased for the shared work.",
+            "client_id": f"financial-{FinancialRequest.objects.count()}",
+        }
+        payload.update(overrides)
+        return self.client.post(
+            reverse("conversation_detail", args=(self.conversation.id,)),
+            payload,
+        )
+
+    def test_contributor_can_submit_and_owner_can_accept_subtransaction(self):
+        self.assertEqual(self.submit_request().status_code, 302)
+        financial_request = FinancialRequest.objects.get()
+        self.assertEqual(financial_request.status, FinancialRequest.PENDING)
+        self.assertTrue(Message.objects.filter(financial_request=financial_request).exists())
+        self.assertFalse(self.entry.breakdowns.exists())
+
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse(
+                "financial_request_review",
+                args=(financial_request.id, "accept"),
+            )
+        )
+
+        self.assertEqual(response.status_code, 302)
+        financial_request.refresh_from_db()
+        self.assertEqual(financial_request.status, FinancialRequest.ACCEPTED)
+        self.assertEqual(financial_request.reviewed_by, self.owner)
+        self.assertEqual(self.entry.breakdowns.get().amount, Decimal("35.00"))
+
+    def test_attachment_is_chat_scoped_until_owner_accepts(self):
+        upload = SimpleUploadedFile(
+            "invoice.pdf",
+            b"invoice proof",
+            content_type="application/pdf",
+        )
+        response = self.submit_request(
+            request_type=FinancialRequest.ATTACHMENT,
+            description="",
+            amount="",
+            attachment=upload,
+        )
+
+        self.assertEqual(response.status_code, 302)
+        financial_request = FinancialRequest.objects.get()
+        self.assertTrue(ChatAttachment.objects.filter(
+            financial_request=financial_request
+        ).exists())
+        self.assertFalse(TransactionAttachment.objects.exists())
+
+        self.client.force_login(self.owner)
+        self.client.post(
+            reverse(
+                "financial_request_review",
+                args=(financial_request.id, "accept"),
+            )
+        )
+
+        transaction_attachment = TransactionAttachment.objects.get()
+        self.assertEqual(transaction_attachment.user, self.owner)
+        self.assertEqual(transaction_attachment.original_name, "invoice.pdf")
+        self.assertEqual(bytes(transaction_attachment.file_data), b"invoice proof")
+
+    def test_owner_can_request_validation_and_collaborator_can_accept(self):
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse("conversation_detail", args=(self.conversation.id,)),
+            {
+                "action": "financial_request",
+                "request_type": FinancialRequest.VALIDATION,
+                "account": self.account.id,
+                "transaction_id": self.entry.public_id,
+                "description": "",
+                "amount": "",
+                "details": "",
+                "client_id": "validation-request",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        financial_request = FinancialRequest.objects.get()
+        self.client.force_login(self.contributor)
+        self.client.post(
+            reverse(
+                "financial_request_review",
+                args=(financial_request.id, "accept"),
+            )
+        )
+
+        self.entry.refresh_from_db()
+        financial_request.refresh_from_db()
+        self.assertEqual(financial_request.status, FinancialRequest.ACCEPTED)
+        self.assertEqual(self.entry.validated_by, self.contributor)
+        self.assertIsNotNone(self.entry.validated_at)
+
+    def test_transaction_edit_requires_revalidation_from_same_user(self):
+        self.entry.validated_by = self.contributor
+        self.entry.validated_at = timezone.now()
+        self.entry.save(update_fields=("validated_by", "validated_at"))
+
+        update_transaction(
+            self.entry,
+            kind=self.entry.kind,
+            account=self.account,
+            amount="110.00",
+            fee=self.entry.fee,
+            narration="Changed after validation",
+            details=self.entry.details,
+            label=self.entry.label,
+            occurred_at=self.entry.occurred_at,
+        )
+
+        self.entry.refresh_from_db()
+        self.assertEqual(self.entry.validated_by, self.contributor)
+        self.assertIsNone(self.entry.validated_at)
+        self.assertEqual(
+            self.entry.validation_status,
+            "Revalidation needed by request-contributor",
+        )
+
+        third_user = get_user_model().objects.create_user(
+            "other-validator",
+            password="password",
+        )
+        user_a, user_b = Contact.user_pair(self.owner, third_user)
+        other_contact = Contact.objects.create(
+            requester=self.owner,
+            user_a=user_a,
+            user_b=user_b,
+            status=Contact.ACCEPTED,
+        )
+        other_conversation = Conversation.objects.create(contact=other_contact)
+        AccountShare.objects.create(
+            account=self.account,
+            user=third_user,
+            granted_by=self.owner,
+            role=AccountShare.CONTRIBUTOR,
+        )
+        self.client.force_login(self.owner)
+        self.client.post(
+            reverse("conversation_detail", args=(other_conversation.id,)),
+            {
+                "action": "financial_request",
+                "request_type": FinancialRequest.VALIDATION,
+                "account": self.account.id,
+                "transaction_id": self.entry.public_id,
+                "client_id": "wrong-validator-request",
+            },
+        )
+        request = FinancialRequest.objects.get(
+            message__client_id="wrong-validator-request"
+        )
+        self.client.force_login(third_user)
+        response = self.client.post(
+            reverse(
+                "financial_request_review",
+                args=(request.id, "accept"),
+            ),
+            follow=True,
+        )
+        self.assertContains(response, "must be revalidated by request-contributor")
+        self.entry.refresh_from_db()
+        self.assertIsNone(self.entry.validated_at)
+
+    def test_subtransaction_change_invalidates_existing_validation(self):
+        self.entry.validated_by = self.contributor
+        self.entry.validated_at = timezone.now()
+        self.entry.save(update_fields=("validated_by", "validated_at"))
+
+        TransactionBreakdown.objects.create(
+            transaction=self.entry,
+            description="New supporting split",
+            amount="5.00",
+        )
+
+        self.entry.refresh_from_db()
+        self.assertEqual(self.entry.validated_by, self.contributor)
+        self.assertIsNone(self.entry.validated_at)
+
+    def test_non_owner_cannot_review_request(self):
+        self.submit_request()
+        financial_request = FinancialRequest.objects.get()
+        self.client.force_login(self.stranger)
+
+        response = self.client.post(
+            reverse(
+                "financial_request_review",
+                args=(financial_request.id, "accept"),
+            )
+        )
+
+        self.assertEqual(response.status_code, 404)
+        financial_request.refresh_from_db()
+        self.assertEqual(financial_request.status, FinancialRequest.PENDING)
+
+    def test_revoked_share_blocks_submission_and_acceptance(self):
+        self.submit_request()
+        financial_request = FinancialRequest.objects.get()
+        self.share.revoked_at = timezone.now()
+        self.share.save(update_fields=("revoked_at",))
+
+        response = self.submit_request(client_id="after-revoke")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(FinancialRequest.objects.count(), 1)
+
+        self.client.force_login(self.owner)
+        self.client.post(
+            reverse(
+                "financial_request_review",
+                args=(financial_request.id, "accept"),
+            ),
+            follow=True,
+        )
+        financial_request.refresh_from_db()
+        self.assertEqual(financial_request.status, FinancialRequest.PENDING)
+        self.assertFalse(self.entry.breakdowns.exists())
+
+    def test_owner_can_reject_request(self):
+        self.submit_request()
+        financial_request = FinancialRequest.objects.get()
+        self.client.force_login(self.owner)
+
+        self.client.post(
+            reverse(
+                "financial_request_review",
+                args=(financial_request.id, "reject"),
+            ),
+            {"reason": "Please use the other account."},
+        )
+
+        financial_request.refresh_from_db()
+        self.assertEqual(financial_request.status, FinancialRequest.REJECTED)
+        self.assertEqual(
+            financial_request.review_reason,
+            "Please use the other account.",
+        )
+        self.assertFalse(self.entry.breakdowns.exists())
+
+    def test_account_owner_can_share_and_revoke_with_contact(self):
+        self.share.delete()
+        self.client.force_login(self.owner)
+
+        share_response = self.client.post(
+            reverse("account_share_create", args=(self.account.id,)),
+            {"contact": self.contact.id},
+        )
+
+        self.assertRedirects(
+            share_response,
+            reverse("account_edit", args=(self.account.id,)),
+        )
+        share = AccountShare.objects.get(
+            account=self.account,
+            user=self.contributor,
+        )
+        self.client.post(
+            reverse(
+                "account_share_revoke",
+                args=(self.account.id, share.id),
+            )
+        )
+        share.refresh_from_db()
+        self.assertIsNotNone(share.revoked_at)
 
 
 class LedgerServiceTests(TestCase):

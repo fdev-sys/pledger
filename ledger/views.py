@@ -30,10 +30,12 @@ from .forms import (
     AccountForm,
     AccountBackupRestoreForm,
     AccountViewGrantForm,
+    AccountShareForm,
     ApiKeyForm,
     AttachmentForm,
     ContactRequestForm,
     MessageForm,
+    FinancialRequestForm,
     FinancialSnapshotForm,
     FinancialSnapshotJustificationForm,
     FinancialSnapshotTemplateForm,
@@ -59,11 +61,14 @@ from .forms import (
 )
 from .models import (
     Account,
+    AccountShare,
     AccountGroup,
     AccountOwner,
     AccountViewGrant,
     Contact,
+    ChatAttachment,
     Conversation,
+    FinancialRequest,
     FinancialSnapshot,
     FinancialSnapshotJustification,
     FinancialSnapshotTemplate,
@@ -111,6 +116,10 @@ from .services import (
     mark_conversation_read,
     send_message,
     serialize_message,
+    share_account,
+    revoke_account_share,
+    create_financial_request,
+    review_financial_request,
 )
 from .year_end import reschedule_year_ends
 
@@ -327,11 +336,45 @@ def conversation_detail(request, conversation_id):
     if conversation.contact.status != Contact.ACCEPTED:
         raise Http404
 
+    is_financial_request = (
+        request.method == "POST"
+        and request.POST.get("action") == "financial_request"
+    )
     form = MessageForm(
-        request.POST or None,
+        request.POST if request.method == "POST" and not is_financial_request else None,
         initial={"client_id": uuid.uuid4().hex},
     )
-    if request.method == "POST":
+    financial_request_form = FinancialRequestForm(
+        request.POST if is_financial_request else None,
+        request.FILES if is_financial_request else None,
+        user=request.user,
+        conversation=conversation,
+        initial={"client_id": uuid.uuid4().hex},
+    )
+    if request.method == "POST" and is_financial_request:
+        if financial_request_form.is_valid():
+            try:
+                financial_request = create_financial_request(
+                    conversation=conversation,
+                    sender=request.user,
+                    request_type=financial_request_form.cleaned_data["request_type"],
+                    account=financial_request_form.cleaned_data["account"],
+                    target_transaction=financial_request_form.target_transaction,
+                    description=financial_request_form.cleaned_data["description"],
+                    amount=financial_request_form.cleaned_data["amount"],
+                    details=financial_request_form.cleaned_data["details"],
+                    uploaded_file=financial_request_form.cleaned_data["attachment"],
+                    client_id=financial_request_form.cleaned_data["client_id"],
+                )
+            except ValidationError as error:
+                financial_request_form.add_error(None, error)
+            else:
+                messages.success(request, "Financial request sent for owner review.")
+                return redirect(
+                    f"{reverse('conversation_detail', args=(conversation.id,))}"
+                    f"#message-{financial_request.message_id}"
+                )
+    elif request.method == "POST":
         if form.is_valid():
             try:
                 message, created = send_message(
@@ -360,10 +403,16 @@ def conversation_detail(request, conversation_id):
         if request.headers.get("X-Requested-With") == "XMLHttpRequest":
             return JsonResponse({"errors": form.errors.get_json_data()}, status=400)
 
-    messages_qs = conversation.messages.select_related("sender").order_by(
-        "-created_at",
-        "-id",
-    )[:100]
+    messages_qs = (
+        conversation.messages.select_related(
+            "sender",
+            "financial_request__account",
+            "financial_request__transaction",
+            "financial_request__attachment",
+            "financial_request__reviewed_by",
+        )
+        .order_by("-created_at", "-id")[:100]
+    )
     history = list(reversed(messages_qs))
     mark_conversation_read(conversation=conversation, user=request.user)
     return render(
@@ -374,8 +423,73 @@ def conversation_detail(request, conversation_id):
             "other_user": conversation.other_user(request.user),
             "chat_messages": history,
             "form": form,
+            "financial_request_form": financial_request_form,
         },
     )
+
+
+@login_required
+@require_POST
+def financial_request_review(request, financial_request_id, action):
+    if action not in ("accept", "reject"):
+        raise Http404
+    financial_request = get_object_or_404(
+        FinancialRequest.objects.select_related(
+            "account",
+            "message__conversation__contact",
+        ).filter(
+            models.Q(account__user=request.user)
+            | models.Q(
+                request_type=FinancialRequest.VALIDATION,
+                account__collaborator_shares__user=request.user,
+                account__collaborator_shares__revoked_at__isnull=True,
+            )
+        ).distinct(),
+        pk=financial_request_id,
+    )
+    try:
+        review_financial_request(
+            financial_request=financial_request,
+            owner=request.user,
+            accept=action == "accept",
+            reason=request.POST.get("reason", ""),
+        )
+    except ValidationError as error:
+        messages.error(request, "; ".join(error.messages))
+    else:
+        messages.success(
+            request,
+            "Financial request accepted."
+            if action == "accept"
+            else "Financial request rejected.",
+        )
+    return redirect(
+        f"{reverse('conversation_detail', args=(financial_request.message.conversation_id,))}"
+        f"#message-{financial_request.message_id}"
+    )
+
+
+@login_required
+def chat_attachment_download(request, attachment_id):
+    attachment = get_object_or_404(
+        ChatAttachment.objects.select_related(
+            "conversation__contact"
+        ).filter(
+            models.Q(conversation__contact__user_a=request.user)
+            | models.Q(conversation__contact__user_b=request.user)
+        ),
+        pk=attachment_id,
+    )
+    response = HttpResponse(
+        bytes(attachment.file_data),
+        content_type=safe_response_content_type(attachment.mime_type),
+    )
+    response["Content-Disposition"] = content_disposition_header(
+        True,
+        attachment.original_name,
+    )
+    response["Cache-Control"] = "private, no-store"
+    return response
 
 
 @login_required
@@ -1091,6 +1205,8 @@ def account_edit(request, account_id):
             "account": account,
             "share_form": AccountViewGrantForm(),
             "view_grants": account.view_grants.all(),
+            "account_share_form": AccountShareForm(user=request.user, account=account),
+            "account_shares": account.collaborator_shares.select_related("user"),
         },
     )
 
@@ -1170,6 +1286,8 @@ def account_view_grant_create(request, account_id):
             "view_grants": account.view_grants.all(),
             "new_share_url": share_url,
             "new_share_access_days": grant.access_days,
+            "account_share_form": AccountShareForm(user=request.user, account=account),
+            "account_shares": account.collaborator_shares.select_related("user"),
         },
     )
     return secure_shared_response(response)
@@ -1189,6 +1307,49 @@ def account_view_grant_revoke(request, account_id, grant_id):
         grant.revocation_reason = AccountViewGrant.REVOKED_OWNER
         grant.save(update_fields=("revoked_at", "revocation_reason"))
         messages.success(request, "View-only access revoked.")
+    return redirect("account_edit", account_id=account_id)
+
+
+@login_required
+@require_POST
+def account_share_create(request, account_id):
+    account = get_object_or_404(Account, id=account_id, user=request.user)
+    form = AccountShareForm(
+        request.POST,
+        user=request.user,
+        account=account,
+    )
+    if form.is_valid():
+        try:
+            share_account(
+                account=account,
+                contact=form.cleaned_data["contact"],
+                owner=request.user,
+            )
+        except ValidationError as error:
+            messages.error(request, "; ".join(error.messages))
+        else:
+            messages.success(request, "Account shared with your contact.")
+    else:
+        messages.error(request, "Choose a connected contact.")
+    return redirect("account_edit", account_id=account.id)
+
+
+@login_required
+@require_POST
+def account_share_revoke(request, account_id, share_id):
+    share = get_object_or_404(
+        AccountShare,
+        id=share_id,
+        account_id=account_id,
+        account__user=request.user,
+    )
+    try:
+        revoke_account_share(share=share, owner=request.user)
+    except ValidationError as error:
+        messages.error(request, "; ".join(error.messages))
+    else:
+        messages.success(request, "Account collaboration access revoked.")
     return redirect("account_edit", account_id=account_id)
 
 
@@ -1812,6 +1973,14 @@ def attachment_delete(request, attachment_id):
         models.Q(public_id=attachment.transaction_key)
         | models.Q(transfer__public_id=attachment.transaction_key)
     ).first()
+    validation_entries = Transaction.objects.filter(
+        user=request.user,
+        validated_at__isnull=False,
+    ).filter(
+        models.Q(public_id=attachment.transaction_key)
+        | models.Q(transfer__public_id=attachment.transaction_key)
+    )
+    validation_entries.update(validated_at=None)
     attachment.delete()
     messages.success(request, "Attachment deleted.")
     if entry:

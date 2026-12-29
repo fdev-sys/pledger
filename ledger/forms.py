@@ -10,7 +10,9 @@ from .services import safe_response_content_type
 
 from .models import (
     Account,
+    AccountShare,
     AccountGroup,
+    Contact,
     FinancialSnapshotJustification,
     FinancialSnapshotTemplate,
     InvestmentAccount,
@@ -68,6 +70,129 @@ class MessageForm(forms.Form):
         ),
     )
     client_id = forms.CharField(max_length=64, widget=forms.HiddenInput)
+
+
+class AccountShareForm(forms.Form):
+    contact = forms.ModelChoiceField(queryset=Contact.objects.none())
+
+    def __init__(self, *args, user=None, account=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        contacts = Contact.objects.filter(
+            Q(user_a=user) | Q(user_b=user),
+            status=Contact.ACCEPTED,
+        ).select_related("user_a", "user_b")
+        excluded_user_ids = AccountShare.objects.filter(
+            account=account,
+            revoked_at__isnull=True,
+        ).values_list("user_id", flat=True)
+        contact_ids = [
+            contact.id
+            for contact in contacts
+            if contact.other_user(user).pk not in excluded_user_ids
+        ]
+        self.fields["contact"].queryset = Contact.objects.filter(
+            pk__in=contact_ids
+        ).select_related("user_a", "user_b")
+        self.fields["contact"].label = "Connected contact"
+        self.fields["contact"].choices = [
+            ("", "Choose a contact")
+        ] + [
+            (contact.pk, contact.other_user(user).username)
+            for contact in self.fields["contact"].queryset
+        ]
+
+
+class FinancialRequestForm(forms.Form):
+    REQUEST_CHOICES = (
+        ("attachment", "Attach file"),
+        ("subtransaction", "Propose subtransaction"),
+        ("validation", "Request transaction validation"),
+    )
+    request_type = forms.ChoiceField(choices=REQUEST_CHOICES)
+    account = forms.ModelChoiceField(queryset=Account.objects.none())
+    transaction_id = forms.CharField(
+        required=False,
+        label="Transaction ID",
+        max_length=32,
+    )
+    description = forms.CharField(
+        required=False,
+        max_length=500,
+        label="Description / narration",
+    )
+    amount = forms.DecimalField(
+        required=False,
+        max_digits=18,
+        decimal_places=2,
+        min_value=0.01,
+    )
+    details = forms.CharField(
+        required=False,
+        max_length=5000,
+        widget=forms.Textarea(attrs={"rows": 2}),
+    )
+    attachment = forms.FileField(required=False)
+    client_id = forms.CharField(max_length=64, widget=forms.HiddenInput)
+
+    def __init__(self, *args, user=None, conversation=None, **kwargs):
+        self.user = user
+        self.conversation = conversation
+        self.target_transaction = None
+        super().__init__(*args, **kwargs)
+        self.fields["account"].queryset = Account.objects.filter(
+            Q(
+                user=user,
+                collaborator_shares__revoked_at__isnull=True,
+                collaborator_shares__user=conversation.contact.other_user(user),
+            )
+            | Q(
+                collaborator_shares__user=user,
+                collaborator_shares__revoked_at__isnull=True,
+                collaborator_shares__role=AccountShare.CONTRIBUTOR,
+            ),
+            active=True,
+        ).distinct()
+        self.fields["account"].help_text = (
+            "Choose an account shared between you and this contact."
+        )
+
+    def clean(self):
+        cleaned = super().clean()
+        request_type = cleaned.get("request_type")
+        account = cleaned.get("account")
+        transaction_id = (cleaned.get("transaction_id") or "").strip()
+        if request_type in ("attachment", "subtransaction", "validation"):
+            if not transaction_id:
+                self.add_error("transaction_id", "Enter the transaction ID.")
+            elif account:
+                self.target_transaction = Transaction.objects.filter(
+                    account=account,
+                    public_id__iexact=transaction_id,
+                ).first()
+                if self.target_transaction is None:
+                    self.add_error(
+                        "transaction_id",
+                        "That transaction is not on the selected shared account.",
+                    )
+        if request_type == "subtransaction":
+            if not cleaned.get("description"):
+                self.add_error("description", "Enter a description.")
+            if not cleaned.get("amount"):
+                self.add_error("amount", "Enter an amount.")
+        if request_type == "attachment" and not cleaned.get("attachment"):
+            self.add_error("attachment", "Choose a file to attach.")
+        if request_type == "validation" and account and account.user_id != self.user.pk:
+            self.add_error(
+                "account",
+                "Only the account owner can request transaction validation.",
+            )
+        if request_type in ("attachment", "subtransaction") and account:
+            if account.user_id == self.user.pk:
+                self.add_error(
+                    "account",
+                    "Attachment and subtransaction requests are submitted by the shared user.",
+                )
+        return cleaned
 
 
 class AccountViewGrantForm(forms.Form):

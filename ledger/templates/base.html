@@ -49,7 +49,7 @@
     <div class="header-inner"><a class="brand" href="{% url 'login' %}">Pledger</a><span class="muted">Accounting workspace</span></div>
   </header>
   {% endif %}
-  <main class="{% if not request.user.is_authenticated %}auth-main{% endif %}">
+  <main class="{% if not request.user.is_authenticated %}auth-main{% endif %} {% block main_class %}{% endblock %}">
     {% if messages %}
       <div class="messages" aria-live="polite">
         {% for message in messages %}<div class="message {{ message.tags }}">{{ message }}</div>{% endfor %}

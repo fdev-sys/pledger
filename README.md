@@ -20,6 +20,7 @@ Open `http://127.0.0.1:8000/`. A normal account can also be created at `/signup/
 - Per-user accounts, owners, groups, transactions, transfers, and attachments
 - Username-based contacts with direct persistent messaging and per-message read state
 - Session-authenticated WebSocket delivery with reconnect catch-up for direct messages
+- Authenticated account sharing with attachment, subtransaction, and transaction-validation requests
 - Set or edit a transaction or new transfer's date and time; leave it blank to use the current time
 - View an account's deposits, withdrawals, and fees side by side and export its T-account as CSV
 - Optionally reset an account at financial year-end with an automatic, recalculated closing entry

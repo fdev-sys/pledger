@@ -8,7 +8,9 @@ from pathlib import Path
 
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
+from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Q, Sum
 from django.db.models.functions import Coalesce
@@ -16,6 +18,8 @@ from django.utils import timezone
 
 from .models import (
     Account,
+    AccountShare,
+    ChatAttachment,
     Contact,
     Conversation,
     FinancialSnapshot,
@@ -28,7 +32,9 @@ from .models import (
     ProjectEntry,
     ProjectFunding,
     Message,
+    FinancialRequest,
     Transaction,
+    TransactionBreakdown,
     TransactionAttachment,
     Transfer,
     UserPreference,
@@ -150,6 +156,47 @@ def block_contact(*, contact, user):
 
 
 @transaction.atomic
+def share_account(*, account, contact, owner):
+    account = Account.objects.select_for_update().get(pk=account.pk)
+    contact = Contact.objects.select_for_update().get(pk=contact.pk)
+    if account.user_id != owner.pk:
+        raise ValidationError("Only the account owner can share this account.")
+    if contact.status != Contact.ACCEPTED or owner.pk not in (
+        contact.user_a_id,
+        contact.user_b_id,
+    ):
+        raise ValidationError("The account can be shared only with an accepted contact.")
+    recipient = contact.other_user(owner)
+    share = AccountShare.objects.filter(account=account, user=recipient).first()
+    if share is None:
+        return AccountShare.objects.create(
+            account=account,
+            user=recipient,
+            granted_by=owner,
+            role=AccountShare.CONTRIBUTOR,
+        )
+    if share.revoked_at:
+        share.revoked_at = None
+        share.role = AccountShare.CONTRIBUTOR
+        share.granted_by = owner
+        share.save(update_fields=("revoked_at", "role", "granted_by"))
+    return share
+
+
+@transaction.atomic
+def revoke_account_share(*, share, owner):
+    share = AccountShare.objects.select_for_update().select_related("account").get(
+        pk=share.pk
+    )
+    if share.account.user_id != owner.pk:
+        raise ValidationError("Only the account owner can revoke this share.")
+    if share.revoked_at is None:
+        share.revoked_at = timezone.now()
+        share.save(update_fields=("revoked_at",))
+    return share
+
+
+@transaction.atomic
 def get_or_create_conversation(*, contact, user):
     contact = (
         Contact.objects.select_for_update()
@@ -165,13 +212,46 @@ def get_or_create_conversation(*, contact, user):
 
 
 def serialize_message(message):
-    return {
+    payload = {
         "id": message.pk,
         "sender_id": message.sender_id,
         "body": message.body,
         "created_at": message.created_at.isoformat(),
         "read_at": message.read_at.isoformat() if message.read_at else None,
     }
+    try:
+        financial_request = message.financial_request
+    except FinancialRequest.DoesNotExist:
+        return payload
+    payload["financial_request"] = {
+        "id": financial_request.pk,
+        "request_type": financial_request.get_request_type_display(),
+        "status": financial_request.status,
+        "account_code": financial_request.account.account_code,
+        "account_owner_id": financial_request.account.user_id,
+        "can_review_id": (
+            financial_request.message.conversation.other_user(
+                financial_request.message.sender
+            ).pk
+            if financial_request.request_type == FinancialRequest.VALIDATION
+            else financial_request.account.user_id
+        ),
+        "transaction_id": (
+            financial_request.transaction.public_id
+            if financial_request.transaction_id
+            else ""
+        ),
+        "payload": financial_request.payload,
+        "attachment": (
+            {
+                "id": financial_request.attachment_id,
+                "name": financial_request.attachment.original_name,
+            }
+            if financial_request.attachment_id
+            else None
+        ),
+    }
+    return payload
 
 
 def broadcast_message_created(message):
@@ -196,6 +276,23 @@ def broadcast_messages_read(conversation_id, reader_id):
         {
             "type": "messages.read",
             "reader_id": reader_id,
+        },
+    )
+
+
+def broadcast_financial_request_updated(financial_request):
+    channel_layer = get_channel_layer()
+    if channel_layer is None:
+        return
+    async_to_sync(channel_layer.group_send)(
+        f"conversation_{financial_request.message.conversation_id}",
+        {
+            "type": "financial_request.updated",
+            "financial_request": {
+                "id": financial_request.pk,
+                "message_id": financial_request.message_id,
+                "status": financial_request.status,
+            },
         },
     )
 
@@ -236,6 +333,249 @@ def send_message(*, conversation, user, body, client_id):
     conversation.save(update_fields=("last_message_at",))
     transaction.on_commit(lambda: broadcast_message_created(message))
     return message, True
+
+
+@transaction.atomic
+def create_financial_request(
+    *,
+    conversation,
+    sender,
+    request_type,
+    account,
+    client_id,
+    target_transaction=None,
+    description="",
+    amount=None,
+    details="",
+    uploaded_file=None,
+):
+    conversation = Conversation.objects.select_for_update().select_related(
+        "contact"
+    ).get(pk=conversation.pk)
+    account = Account.objects.select_for_update().get(pk=account.pk)
+    if not conversation.includes(sender) or not conversation.can_message():
+        raise ValidationError("This conversation is not available.")
+    if account.user_id not in (
+        conversation.contact.user_a_id,
+        conversation.contact.user_b_id,
+    ):
+        raise ValidationError("The selected account owner is not in this conversation.")
+    if request_type == FinancialRequest.VALIDATION:
+        if account.user_id != sender.pk:
+            raise ValidationError("Only the account owner can request validation.")
+        if not AccountShare.objects.filter(
+            account=account,
+            user=conversation.other_user(sender),
+            role=AccountShare.CONTRIBUTOR,
+            revoked_at__isnull=True,
+        ).exists():
+            raise ValidationError("The account must be shared with this contact.")
+    else:
+        share = AccountShare.objects.filter(
+            account=account,
+            user=sender,
+            role=AccountShare.CONTRIBUTOR,
+            revoked_at__isnull=True,
+        ).first()
+        if share is None:
+            raise ValidationError("The account must be shared with you as a contributor.")
+    if target_transaction is not None and (
+        target_transaction.account_id != account.pk
+        or target_transaction.user_id != account.user_id
+    ):
+        raise ValidationError("The transaction does not belong to this shared account.")
+
+    summary = {
+        FinancialRequest.ATTACHMENT: "Transaction attachment requested",
+        FinancialRequest.SUBTRANSACTION: "Subtransaction requested",
+        FinancialRequest.VALIDATION: "Transaction validation requested",
+    }[request_type]
+    if description:
+        summary = f"{summary}: {description.strip()}"
+    message, created = send_message(
+        conversation=conversation,
+        user=sender,
+        body=summary,
+        client_id=client_id,
+    )
+    if not created:
+        existing = getattr(message, "financial_request", None)
+        if existing is None:
+            raise ValidationError("This message ID has already been used.")
+        return existing
+
+    chat_attachment = None
+    if uploaded_file is not None:
+        original_name = safe_attachment_name(uploaded_file.name)
+        data = uploaded_file.read()
+        if not data:
+            raise ValidationError("The attachment is empty.")
+        max_bytes = getattr(settings, "CHAT_ATTACHMENT_MAX_BYTES", 10 * 1024 * 1024)
+        if len(data) > max_bytes:
+            raise ValidationError("The chat attachment exceeds the maximum file size.")
+        chat_attachment = ChatAttachment.objects.create(
+            conversation=conversation,
+            uploaded_by=sender,
+            original_name=original_name,
+            mime_type=safe_response_content_type(
+                uploaded_file.content_type or mimetypes.guess_type(original_name)[0]
+            ),
+            file_size=len(data),
+            file_data=data,
+        )
+
+    payload = {
+        "description": str(description or "").strip(),
+        "amount": str(amount) if amount is not None else "",
+        "details": str(details or "").strip(),
+    }
+    return FinancialRequest.objects.create(
+        message=message,
+        request_type=request_type,
+        account=account,
+        transaction=target_transaction,
+        attachment=chat_attachment,
+        payload=payload,
+    )
+
+
+@transaction.atomic
+def review_financial_request(*, financial_request, owner, accept, reason=""):
+    financial_request = (
+        FinancialRequest.objects.select_for_update()
+        .select_related(
+            "account",
+            "transaction",
+            "attachment",
+            "message__conversation__contact",
+        )
+        .get(pk=financial_request.pk)
+    )
+    is_validation = financial_request.request_type == FinancialRequest.VALIDATION
+    if is_validation:
+        if financial_request.message.sender_id == owner.pk:
+            raise ValidationError("The account owner cannot validate their own request.")
+        if financial_request.transaction.user_id != owner.pk:
+            expected_reviewer = AccountShare.objects.filter(
+                account=financial_request.account,
+                user=owner,
+                role=AccountShare.CONTRIBUTOR,
+                revoked_at__isnull=True,
+            )
+            if not expected_reviewer.exists():
+                raise ValidationError("Only an active account collaborator can validate.")
+    elif financial_request.account.user_id != owner.pk:
+        raise ValidationError("Only the account owner can review this request.")
+    if financial_request.status != FinancialRequest.PENDING:
+        raise ValidationError("This request has already been reviewed.")
+    conversation = financial_request.message.conversation
+    if not conversation.includes(owner) or not conversation.can_message():
+        raise ValidationError("This request is not available.")
+    if not accept:
+        financial_request.status = FinancialRequest.REJECTED
+        financial_request.reviewed_by = owner
+        financial_request.reviewed_at = timezone.now()
+        financial_request.review_reason = str(reason or "").strip()[:500]
+        financial_request.save(
+            update_fields=(
+                "status",
+                "reviewed_by",
+                "reviewed_at",
+                "review_reason",
+            )
+        )
+        transaction.on_commit(
+            lambda: broadcast_financial_request_updated(financial_request)
+        )
+        return financial_request
+
+    if is_validation:
+        validator_share = AccountShare.objects.filter(
+            account=financial_request.account,
+            user=owner,
+            role=AccountShare.CONTRIBUTOR,
+            revoked_at__isnull=True,
+        )
+        if not validator_share.exists():
+            raise ValidationError("Sharing was revoked, so this request cannot be accepted.")
+    elif not AccountShare.objects.filter(
+        account=financial_request.account,
+        user=financial_request.message.sender,
+        role=AccountShare.CONTRIBUTOR,
+        revoked_at__isnull=True,
+    ).exists():
+        raise ValidationError("Sharing was revoked, so this request cannot be accepted.")
+
+    payload = financial_request.payload
+    if financial_request.request_type == FinancialRequest.ATTACHMENT:
+        entry = financial_request.transaction
+        transaction_key = entry.transfer.public_id if entry.transfer_id else entry.public_id
+        uploaded_file = SimpleUploadedFile(
+            financial_request.attachment.original_name,
+            bytes(financial_request.attachment.file_data),
+            content_type=financial_request.attachment.mime_type,
+        )
+        add_attachment(
+            user=owner,
+            transaction_key=transaction_key,
+            uploaded_file=uploaded_file,
+        )
+    elif financial_request.request_type == FinancialRequest.SUBTRANSACTION:
+        entry = (
+            Transaction.objects.select_for_update()
+            .select_related("transfer")
+            .get(pk=financial_request.transaction_id)
+        )
+        breakdown_entry = (
+            entry.transfer.transactions.filter(kind=Transaction.WITHDRAWAL).first()
+            if entry.transfer_id
+            else entry
+        )
+        if breakdown_entry is None:
+            raise ValidationError("The transfer source transaction was not found.")
+        current_total = breakdown_entry.breakdowns.aggregate(
+            total=Coalesce(Sum("amount"), Decimal("0"))
+        )["total"]
+        amount = Decimal(payload["amount"])
+        if current_total + amount > breakdown_entry.amount:
+            raise ValidationError("Subtransactions cannot exceed the transaction amount.")
+        breakdown = TransactionBreakdown(
+            transaction=breakdown_entry,
+            description=payload["description"],
+            amount=amount,
+        )
+        breakdown.full_clean()
+        breakdown.save()
+    elif financial_request.request_type == FinancialRequest.VALIDATION:
+        entry = (
+            Transaction.objects.select_for_update()
+            .get(pk=financial_request.transaction_id)
+        )
+        if entry.validated_by_id not in (None, owner.pk):
+            raise ValidationError(
+                f"This transaction must be revalidated by {entry.validated_by.username}."
+            )
+        entry.validated_by = owner
+        entry.validated_at = timezone.now()
+        entry.save(update_fields=("validated_by", "validated_at"))
+
+    financial_request.status = FinancialRequest.ACCEPTED
+    financial_request.reviewed_by = owner
+    financial_request.reviewed_at = timezone.now()
+    financial_request.review_reason = ""
+    financial_request.save(
+        update_fields=(
+            "transaction",
+            "status",
+            "reviewed_by",
+            "reviewed_at",
+            "review_reason",
+        )
+    )
+    transaction.on_commit(
+        lambda: broadcast_financial_request_updated(financial_request)
+    )
+    return financial_request
 
 
 @transaction.atomic
@@ -890,7 +1230,7 @@ def add_attachment(*, user, transaction_key, uploaded_file):
     mime_type = safe_response_content_type(
         uploaded_file.content_type or mimetypes.guess_type(original_name)[0]
     )
-    return TransactionAttachment.objects.create(
+    attachment = TransactionAttachment.objects.create(
         user=user,
         transaction_key=transaction_key,
         original_name=original_name,
@@ -899,3 +1239,11 @@ def add_attachment(*, user, transaction_key, uploaded_file):
         file_size=len(data),
         file_data=data,
     )
+    entries = Transaction.objects.filter(
+        user=user,
+        validated_at__isnull=False,
+    ).filter(
+        Q(public_id=transaction_key) | Q(transfer__public_id=transaction_key)
+    )
+    entries.update(validated_at=None)
+    return attachment

@@ -37,6 +37,27 @@
   </form>
   {% if account and share_form %}
     <div class="account-view-access">
+      <h2>Collaborators</h2>
+      <p class="muted">Share this account with an accepted contact. Contributors can propose attachments and subtransactions; you can ask them to validate existing transactions. You retain final approval of ledger changes.</p>
+      <form method="post" action="{% url 'account_share_create' account.id %}" class="share-access-form">
+        {% csrf_token %}
+        {{ account_share_form.as_p }}
+        <button type="submit">Share with contact</button>
+      </form>
+      {% if account_shares %}
+        <div class="table-wrap"><table>
+          <thead><tr><th>Contact</th><th>Access</th><th>Action</th></tr></thead>
+          <tbody>
+            {% for share in account_shares %}
+              <tr>
+                <td>{{ share.user.username }}</td>
+                <td>{% if share.revoked_at %}Revoked{% else %}{{ share.get_role_display }}{% endif %}</td>
+                <td>{% if not share.revoked_at %}<form class="inline-form" method="post" action="{% url 'account_share_revoke' account.id share.id %}">{% csrf_token %}<button class="link-button danger-link" type="submit">Revoke</button></form>{% else %}-{% endif %}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table></div>
+      {% endif %}
       <h2>View-only access</h2>
       <p class="muted">Create a one-time URL for an anonymous viewer. The first browser to open it keeps access until the selected expiry or until you revoke it. Attachments are never included.</p>
       {% if new_share_url %}

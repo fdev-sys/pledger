@@ -17,6 +17,16 @@
   <p><strong>Fee</strong><br>{% if entry.transfer %}{{ entry.transfer.fee }}{% else %}{{ entry.fee }}{% endif %}</p>
   <p><strong>Narration</strong><br>{{ entry.narration }}</p>
   <p><strong>Details</strong><br>{{ entry.details|default:"-"|linebreaksbr }}</p>
+  <p><strong>Collaboration validation</strong><br>
+    {% if entry.validated_at %}
+      <span class="badge badge-success">{{ entry.validation_status }}</span><br>
+      <small class="muted">{{ entry.validated_at }}</small>
+    {% elif entry.validated_by %}
+      <span class="badge badge-warning">{{ entry.validation_status }}</span>
+    {% else %}
+      <span class="muted">{{ entry.validation_status }}</span>
+    {% endif %}
+  </p>
   {% if project_funding %}<p><strong>Project funding</strong><br><a href="{% url 'project_detail' project_funding.project.id %}">{{ project_funding.project }}</a></p>{% endif %}
 </section>
 <section class="box">

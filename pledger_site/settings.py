@@ -32,6 +32,9 @@ ACCOUNT_BACKUP_SECRET = os.environ.get('ACCOUNT_BACKUP_SECRET') or SECRET_KEY
 ACCOUNT_BACKUP_MAX_BYTES = int(
     os.environ.get('ACCOUNT_BACKUP_MAX_BYTES', str(250 * 1024 * 1024))
 )
+CHAT_ATTACHMENT_MAX_BYTES = int(
+    os.environ.get('CHAT_ATTACHMENT_MAX_BYTES', str(10 * 1024 * 1024))
+)
 DEBUG = os.environ.get('DJANGO_DEBUG', '1') == '1'
 ALLOWED_HOSTS = [
     host.strip()

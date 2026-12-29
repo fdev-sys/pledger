@@ -1,10 +1,14 @@
 {% extends "base.html" %}
 {% block title %}Messages | Pledger{% endblock %}
+{% block main_class %}messages-page{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <h1>Messages</h1>
-  <a class="button secondary" href="{% url 'contact_list' %}">Manage contacts</a>
-</div>
+<header class="inbox-heading">
+  <div>
+    <span class="eyebrow">Collaboration</span>
+    <h1>Messages</h1>
+  </div>
+  <a class="button secondary compact" href="{% url 'contact_list' %}">Contacts</a>
+</header>
 <section class="box conversation-list">
   {% for row in conversation_rows %}
     <a class="conversation-row" href="{% url 'conversation_detail' row.conversation.id %}">
@@ -20,7 +24,7 @@
         </span>
       </span>
       <span class="conversation-meta">
-        {% if row.latest %}<time datetime="{{ row.latest.created_at|date:'c' }}">{{ row.latest.created_at|timesince }} ago</time>{% endif %}
+        {% if row.latest %}<time datetime="{{ row.latest.created_at|date:'c' }}">{{ row.latest.created_at|date:"M j" }}</time>{% endif %}
         {% if row.unread_count %}<span class="unread-count">{{ row.unread_count }}</span>{% endif %}
       </span>
     </a>

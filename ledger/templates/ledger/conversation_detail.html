@@ -1,19 +1,48 @@
 {% extends "base.html" %}
 {% block title %}{{ other_user.username }} | Messages{% endblock %}
+{% block main_class %}messenger-page{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <a class="back-link" href="{% url 'conversation_list' %}">Messages</a>
+<header class="chat-header">
+  <a class="chat-back" href="{% url 'conversation_list' %}" aria-label="Back to messages">←</a>
+  <span class="conversation-avatar small">{{ other_user.username|first|upper }}</span>
+  <div class="chat-identity">
     <h1>{{ other_user.username }}</h1>
+    <span class="muted">Secure conversation</span>
   </div>
-  <span class="muted" id="chat-connection-status">Connecting…</span>
-</div>
+  <span class="chat-presence" id="chat-connection-status"><i></i>Connecting</span>
+</header>
 <section class="chat-panel box">
   <div class="chat-history" id="chat-history" aria-live="polite">
     {% for message in chat_messages %}
       <article class="chat-message {% if message.sender_id == request.user.id %}outgoing{% else %}incoming{% endif %}" id="message-{{ message.id }}">
         <div class="chat-bubble">
-          <p>{{ message.body|linebreaksbr }}</p>
+          {% if message.financial_request %}
+            <div class="financial-request-card status-{{ message.financial_request.status }}">
+              <span class="request-kicker">{{ message.financial_request.get_request_type_display }}</span>
+              <strong>{{ message.financial_request.payload.description|default:message.financial_request.account.name }}</strong>
+              <div class="request-facts">
+                <span>Account <b>{{ message.financial_request.account.account_code }}</b></span>
+                {% if message.financial_request.transaction %}<span>Transaction <b>{{ message.financial_request.transaction.public_id }}</b></span>{% endif %}
+                {% if message.financial_request.payload.amount %}<span>Amount <b>{{ message.financial_request.payload.amount }}</b></span>{% endif %}
+                {% if message.financial_request.payload.kind %}<span>Kind <b>{{ message.financial_request.payload.kind }}</b></span>{% endif %}
+              </div>
+              {% if message.financial_request.payload.details %}<p class="request-details">{{ message.financial_request.payload.details }}</p>{% endif %}
+              {% if message.financial_request.attachment %}<a href="{% url 'chat_attachment_download' message.financial_request.attachment.id %}">{{ message.financial_request.attachment.original_name }}</a>{% endif %}
+              <div class="request-state">
+                {% if message.financial_request.status == 'pending' %}
+                  {% if message.financial_request.request_type == 'validation' and message.financial_request.message.sender_id != request.user.id or message.financial_request.request_type != 'validation' and message.financial_request.account.user_id == request.user.id %}
+                    <form method="post" action="{% url 'financial_request_review' message.financial_request.id 'accept' %}">{% csrf_token %}<button type="submit">Accept</button></form>
+                    <form method="post" action="{% url 'financial_request_review' message.financial_request.id 'reject' %}">{% csrf_token %}<button type="submit" class="secondary">Reject</button></form>
+                  {% else %}<span>Awaiting {% if message.financial_request.request_type == 'validation' %}collaborator{% else %}owner{% endif %} review</span>{% endif %}
+                {% else %}
+                  <span>{{ message.financial_request.get_status_display }}</span>
+                  {% if message.financial_request.reviewed_at %}<time>{{ message.financial_request.reviewed_at|date:"M j, H:i" }}</time>{% endif %}
+                {% endif %}
+              </div>
+            </div>
+          {% else %}
+            <p>{{ message.body|linebreaksbr }}</p>
+          {% endif %}
           <footer>
             <time datetime="{{ message.created_at|date:'c' }}">{{ message.created_at|date:"M j, H:i" }}</time>
             {% if message.sender_id == request.user.id %}
@@ -26,6 +55,18 @@
       <p class="chat-empty muted">No messages yet. Start the conversation below.</p>
     {% endfor %}
   </div>
+  {% if financial_request_form.fields.account.queryset %}
+    <details class="request-composer" {% if financial_request_form.errors %}open{% endif %}>
+      <summary>Send a financial request</summary>
+      <form method="post" enctype="multipart/form-data">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="financial_request">
+        {{ financial_request_form.non_field_errors }}
+        {{ financial_request_form.as_p }}
+        <button type="submit">Send request</button>
+      </form>
+    </details>
+  {% endif %}
   <form method="post" class="chat-composer" id="chat-composer">
     {% csrf_token %}
     {{ form.client_id }}
@@ -33,7 +74,7 @@
       {{ form.body }}
       {{ form.body.errors }}
     </div>
-    <button type="submit">Send</button>
+    <button type="submit" aria-label="Send message"><span>Send</span><b aria-hidden="true">↑</b></button>
   </form>
 </section>
 <script>
@@ -41,6 +82,7 @@
     const history = document.getElementById("chat-history");
     const composer = document.getElementById("chat-composer");
     const status = document.getElementById("chat-connection-status");
+    const bodyInput = composer.querySelector("[name='body']");
     const currentUserId = {{ request.user.id }};
     const conversationId = {{ conversation.id }};
     const afterUrl = "{% url 'conversation_messages_after' conversation.id %}";
@@ -75,8 +117,67 @@
       const bubble = document.createElement("div");
       bubble.className = "chat-bubble";
       const body = document.createElement("p");
-      body.textContent = message.body;
-      body.classList.add("chat-message-body");
+      let contentNode = body;
+      if (message.financial_request) {
+        const request = message.financial_request;
+        const card = document.createElement("div");
+        card.className = `financial-request-card status-${request.status}`;
+        const kicker = document.createElement("span");
+        kicker.className = "request-kicker";
+        kicker.textContent = request.request_type;
+        const title = document.createElement("strong");
+        title.textContent = request.payload.description || request.account_code;
+        const facts = document.createElement("div");
+        facts.className = "request-facts";
+        [
+          ["Account", request.account_code],
+          ...(request.transaction_id ? [["Transaction", request.transaction_id]] : []),
+          ...(request.payload.amount ? [["Amount", request.payload.amount]] : [])
+        ].forEach(([label, value]) => {
+          const fact = document.createElement("span");
+          fact.append(`${label} `);
+          const bold = document.createElement("b");
+          bold.textContent = value;
+          fact.appendChild(bold);
+          facts.appendChild(fact);
+        });
+        card.append(kicker, title, facts);
+        if (request.attachment) {
+          const link = document.createElement("a");
+          link.href = `/chat-attachments/${request.attachment.id}/`;
+          link.textContent = request.attachment.name;
+          card.appendChild(link);
+        }
+        const state = document.createElement("div");
+        state.className = "request-state";
+        if (request.status === "pending" && request.can_review_id === currentUserId) {
+          const csrf = composer.querySelector("[name=csrfmiddlewaretoken]").value;
+          ["accept", "reject"].forEach(action => {
+            const reviewForm = document.createElement("form");
+            reviewForm.method = "post";
+            reviewForm.action = `/requests/${request.id}/${action}/`;
+            const token = document.createElement("input");
+            token.type = "hidden";
+            token.name = "csrfmiddlewaretoken";
+            token.value = csrf;
+            const button = document.createElement("button");
+            button.type = "submit";
+            button.textContent = action === "accept" ? "Accept" : "Reject";
+            if (action === "reject") button.className = "secondary";
+            reviewForm.append(token, button);
+            state.appendChild(reviewForm);
+          });
+        } else {
+          const stateText = document.createElement("span");
+          stateText.textContent = request.status === "pending" ? "Awaiting owner approval" : request.status;
+          state.appendChild(stateText);
+        }
+        card.appendChild(state);
+        contentNode = card;
+      } else {
+        body.textContent = message.body;
+        body.classList.add("chat-message-body");
+      }
       const footer = document.createElement("footer");
       const time = document.createElement("time");
       time.dateTime = message.created_at;
@@ -93,7 +194,7 @@
         delivery.textContent = message.read_at ? "Read" : "Sent";
         footer.appendChild(delivery);
       }
-      bubble.append(body, footer);
+      bubble.append(contentNode, footer);
       article.appendChild(bubble);
       history.appendChild(article);
       scrollToLatest();
@@ -116,7 +217,7 @@
       socket = new WebSocket(wsUrl);
       socket.onopen = () => {
         reconnectDelay = 1000;
-        status.textContent = "Live";
+        status.innerHTML = "<i></i>Live";
         catchUp();
       };
       socket.onmessage = event => {
@@ -130,10 +231,22 @@
           history.querySelectorAll(".outgoing .chat-delivery").forEach(element => {
             element.textContent = "Read";
           });
+        } else if (data.type === "financial_request.updated") {
+          const update = data.financial_request;
+          const article = document.getElementById(`message-${update.message_id}`);
+          const card = article?.querySelector(".financial-request-card");
+          if (card) {
+            card.className = `financial-request-card status-${update.status}`;
+            const state = card.querySelector(".request-state");
+            state.replaceChildren();
+            const label = document.createElement("span");
+            label.textContent = update.status;
+            state.appendChild(label);
+          }
         }
       };
       socket.onclose = () => {
-        status.textContent = "Polling";
+        status.innerHTML = "<i></i>Syncing";
         catchUp();
         window.setTimeout(() => {
           reconnectDelay = Math.min(reconnectDelay * 2, 30000);
@@ -162,8 +275,8 @@
           return;
         }
         appendMessage(data.message);
-        const bodyInput = composer.querySelector("[name='body']");
         bodyInput.value = "";
+        bodyInput.style.height = "";
         composer.querySelector("[name='client_id']").value = crypto.randomUUID().replaceAll("-", "");
         bodyInput.focus();
       } catch (error) {
@@ -171,6 +284,17 @@
       } finally {
         sending = false;
         submit.disabled = false;
+      }
+    });
+
+    bodyInput.addEventListener("input", () => {
+      bodyInput.style.height = "auto";
+      bodyInput.style.height = `${Math.min(bodyInput.scrollHeight, 140)}px`;
+    });
+    bodyInput.addEventListener("keydown", event => {
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        composer.requestSubmit();
       }
     });
 

@@ -213,6 +213,62 @@ class AccountViewGrant(models.Model):
         return f"View access for {self.account}"
 
 
+class AccountShare(models.Model):
+    VIEWER = "viewer"
+    CONTRIBUTOR = "contributor"
+    ROLES = (
+        (VIEWER, "Viewer"),
+        (CONTRIBUTOR, "Contributor"),
+    )
+
+    account = models.ForeignKey(
+        Account,
+        related_name="collaborator_shares",
+        on_delete=models.CASCADE,
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="shared_accounts",
+        on_delete=models.CASCADE,
+    )
+    granted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="account_shares_granted",
+        on_delete=models.CASCADE,
+    )
+    role = models.CharField(max_length=12, choices=ROLES, default=CONTRIBUTOR)
+    created_at = models.DateTimeField(auto_now_add=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("account__account_code", "user__username")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("account", "user"),
+                name="unique_account_share_user",
+            )
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.account_id and self.granted_by_id:
+            if self.account.user_id != self.granted_by_id:
+                raise ValidationError("Only the account owner can grant access.")
+        if self.account_id and self.user_id and self.account.user_id == self.user_id:
+            raise ValidationError("Account owners do not need a share.")
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+    @property
+    def active(self):
+        return self.revoked_at is None
+
+    def __str__(self):
+        return f"{self.account} shared with {self.user}"
+
+
 class Contact(models.Model):
     PENDING = "pending"
     ACCEPTED = "accepted"
@@ -368,6 +424,115 @@ class Message(models.Model):
         return f"{self.sender}: {self.body[:80]}"
 
 
+class ChatAttachment(models.Model):
+    conversation = models.ForeignKey(
+        Conversation,
+        related_name="attachments",
+        on_delete=models.CASCADE,
+    )
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="chat_attachments",
+        on_delete=models.CASCADE,
+    )
+    original_name = models.CharField(max_length=255)
+    mime_type = models.CharField(max_length=120)
+    file_size = models.PositiveIntegerField()
+    file_data = models.BinaryField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("created_at", "id")
+
+    def __str__(self):
+        return self.original_name
+
+
+class FinancialRequest(models.Model):
+    ATTACHMENT = "attachment"
+    SUBTRANSACTION = "subtransaction"
+    VALIDATION = "validation"
+    REQUEST_TYPES = (
+        (ATTACHMENT, "Transaction attachment"),
+        (SUBTRANSACTION, "Subtransaction"),
+        (VALIDATION, "Transaction validation"),
+    )
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    FAILED = "failed"
+    STATUSES = (
+        (PENDING, "Pending"),
+        (ACCEPTED, "Accepted"),
+        (REJECTED, "Rejected"),
+        (FAILED, "Failed"),
+    )
+
+    message = models.OneToOneField(
+        Message,
+        related_name="financial_request",
+        on_delete=models.CASCADE,
+    )
+    request_type = models.CharField(max_length=20, choices=REQUEST_TYPES)
+    account = models.ForeignKey(
+        Account,
+        related_name="financial_requests",
+        on_delete=models.CASCADE,
+    )
+    transaction = models.ForeignKey(
+        "Transaction",
+        related_name="collaboration_requests",
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+    )
+    attachment = models.OneToOneField(
+        ChatAttachment,
+        related_name="financial_request",
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+    )
+    payload = models.JSONField(default=dict)
+    status = models.CharField(max_length=12, choices=STATUSES, default=PENDING)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="financial_requests_reviewed",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    review_reason = models.CharField(max_length=500, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("created_at", "id")
+
+    def clean(self):
+        super().clean()
+        if self.transaction_id and self.account_id:
+            if self.transaction.account.user_id != self.account.user_id:
+                raise ValidationError("The transaction must belong to the account owner.")
+            if self.transaction.account_id != self.account_id:
+                raise ValidationError("The transaction must belong to the selected account.")
+        if self.request_type == self.ATTACHMENT and not self.attachment_id:
+            raise ValidationError("An attachment request requires a file.")
+        if self.request_type != self.ATTACHMENT and self.attachment_id:
+            raise ValidationError("Only attachment requests can contain chat files.")
+        if self.request_type == self.VALIDATION and not self.transaction_id:
+            raise ValidationError("A validation request requires a transaction.")
+        if self.request_type == self.SUBTRANSACTION and not self.transaction_id:
+            raise ValidationError("A subtransaction request requires a transaction.")
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.get_request_type_display()}: {self.get_status_display()}"
+
+
 class Transfer(models.Model):
     LABEL_CHOICES = (
         ("general", "General"),
@@ -437,6 +602,14 @@ class Transaction(models.Model):
         Transfer, related_name="transactions", null=True, blank=True, on_delete=models.CASCADE
     )
     closing_boundary = models.DateTimeField(null=True, blank=True, editable=False)
+    validated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="validated_transactions",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    validated_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ("-occurred_at", "-id")
@@ -477,12 +650,46 @@ class Transaction(models.Model):
 
         with transaction.atomic():
             account_ids = {self.account_id}
+            previous = None
             if self.pk:
-                previous_account_id = Transaction.objects.select_for_update().filter(
+                previous = Transaction.objects.select_for_update().filter(
                     pk=self.pk
-                ).values_list("account_id", flat=True).first()
+                ).first()
+                previous_account_id = (
+                    previous.account_id if previous is not None else None
+                )
                 if previous_account_id:
                     account_ids.add(previous_account_id)
+                update_fields = kwargs.get("update_fields")
+                updating_validation = (
+                    update_fields is not None
+                    and {"validated_by", "validated_at"} & set(update_fields)
+                )
+                tracked_fields = (
+                    "kind",
+                    "occurred_at",
+                    "amount",
+                    "fee",
+                    "narration",
+                    "details",
+                    "label",
+                    "account_id",
+                    "transfer_id",
+                )
+                if (
+                    previous is not None
+                    and previous.validated_at is not None
+                    and not updating_validation
+                    and any(
+                        getattr(previous, field) != getattr(self, field)
+                        for field in tracked_fields
+                    )
+                ):
+                    self.validated_at = None
+                    if update_fields is not None:
+                        kwargs["update_fields"] = set(update_fields) | {
+                            "validated_at"
+                        }
             accounts = list(Account.objects.select_for_update().filter(
                 pk__in=account_ids
             ).order_by("pk"))
@@ -506,6 +713,14 @@ class Transaction(models.Model):
         if self.account.account_type == Account.LIABILITY:
             return "Decrease" if self.kind == self.DEPOSIT else "Increase"
         return self.get_kind_display()
+
+    @property
+    def validation_status(self):
+        if self.validated_at and self.validated_by_id:
+            return f"Validated by {self.validated_by.username}"
+        if self.validated_by_id:
+            return f"Revalidation needed by {self.validated_by.username}"
+        return "Not validated"
 
     def __str__(self):
         return f"{self.public_id}: {self.narration}"
@@ -560,7 +775,24 @@ class TransactionBreakdown(models.Model):
 
     def save(self, *args, **kwargs):
         self.full_clean()
-        super().save(*args, **kwargs)
+        with transaction.atomic():
+            self.transaction = Transaction.objects.select_for_update().get(
+                pk=self.transaction_id
+            )
+            if self.transaction.validated_at is not None:
+                self.transaction.validated_at = None
+                self.transaction.save(update_fields=("validated_at",))
+            super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        with transaction.atomic():
+            transaction_record = Transaction.objects.select_for_update().get(
+                pk=self.transaction_id
+            )
+            if transaction_record.validated_at is not None:
+                transaction_record.validated_at = None
+                transaction_record.save(update_fields=("validated_at",))
+            return super().delete(*args, **kwargs)
 
     def __str__(self):
         return f"{self.description}: {self.amount}"
