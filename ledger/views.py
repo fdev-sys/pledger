@@ -88,10 +88,13 @@ from .models import (
 )
 from .services import (
     add_attachment,
+    active_shared_account_ids,
+    attachment_content_type,
     capture_financial_snapshot,
     create_transaction,
     create_transfer,
     decompress_attachment_data,
+    attachment_disposition_is_inline,
     delete_project_entry,
     create_project_entry,
     ensure_user_setup,
@@ -476,19 +479,22 @@ def chat_attachment_download(request, attachment_id):
             "conversation__contact"
         ).filter(
             models.Q(conversation__contact__user_a=request.user)
-            | models.Q(conversation__contact__user_b=request.user)
+            | models.Q(conversation__contact__user_b=request.user),
+            conversation__contact__status=Contact.ACCEPTED,
         ),
         pk=attachment_id,
     )
+    content_type = attachment_content_type(attachment.original_name)
     response = HttpResponse(
         decompress_attachment_data(attachment.file_data),
-        content_type=safe_response_content_type(attachment.mime_type),
+        content_type=content_type,
     )
     response["Content-Disposition"] = content_disposition_header(
-        True,
+        not attachment_disposition_is_inline(content_type),
         attachment.original_name,
     )
     response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
     return response
 
 
@@ -1051,9 +1057,8 @@ def account_list(request):
     status = request.GET.get("status", "active")
     accounts = Account.objects.filter(user=request.user).select_related("owner", "group")
     shared_accounts = Account.objects.filter(
-        collaborator_shares__user=request.user,
-        collaborator_shares__revoked_at__isnull=True,
-    ).select_related("owner", "group", "user").distinct()
+        pk__in=active_shared_account_ids(request.user)
+    ).select_related("owner", "group", "user")
     if status == "archived":
         accounts = accounts.filter(active=False, closed_at__isnull=True)
     elif status == "closed":
@@ -1138,11 +1143,8 @@ def account_detail(request, account_id):
     account = get_object_or_404(
         Account.objects.filter(
             models.Q(user=request.user)
-            | models.Q(
-                collaborator_shares__user=request.user,
-                collaborator_shares__revoked_at__isnull=True,
-            )
-        ).distinct(),
+            | models.Q(pk__in=active_shared_account_ids(request.user))
+        ),
         id=account_id,
     )
     deposits, withdrawals = account_ledger_rows(account)
@@ -1486,7 +1488,11 @@ def account_view_transaction(request, access_id, entry_id):
             grant.revocation_reason = AccountViewGrant.REVOKED_SUSPICIOUS
             grant.save(update_fields=("revoked_at", "revocation_reason"))
         return shared_view_unavailable(request, suspicious=True, grant=grant)
-    breakdown_entry = _subtransaction_entry(entry)
+    breakdown_entry = (
+        entry.transfer.transactions.filter(kind=Transaction.WITHDRAWAL).first()
+        if entry.transfer_id and entry.transfer.source_account_id == grant.account_id
+        else entry if not entry.transfer_id else None
+    )
     breakdowns = list(breakdown_entry.breakdowns.all()) if breakdown_entry else []
     breakdown_total = sum((item.amount for item in breakdowns), Decimal("0"))
     response = render(
@@ -1815,11 +1821,8 @@ def transaction_detail(request, entry_id):
             "transfer",
         ).filter(
             models.Q(user=request.user)
-            | models.Q(
-                account__collaborator_shares__user=request.user,
-                account__collaborator_shares__revoked_at__isnull=True,
-            )
-        ).distinct(),
+            | models.Q(account_id__in=active_shared_account_ids(request.user))
+        ),
         id=entry_id,
     )
     is_shared_transaction = entry.user_id != request.user.id
@@ -1832,7 +1835,13 @@ def transaction_detail(request, entry_id):
         request.POST if request.POST.get("action") == "upload_attachment" else None,
         request.FILES if request.POST.get("action") == "upload_attachment" else None,
     )
-    breakdown_entry = _subtransaction_entry(entry)
+    breakdown_entry = (
+        _subtransaction_entry(entry)
+        if not is_shared_transaction
+        or entry.transfer_id is None
+        or entry.transfer.source_account_id == entry.account_id
+        else None
+    )
     breakdowns = breakdown_entry.breakdowns.all() if breakdown_entry else []
     breakdown_total = (
         breakdown_entry.breakdowns.aggregate(total=Sum("amount"))["total"] or Decimal("0")
@@ -1997,19 +2006,21 @@ def attachment_download(request, attachment_id):
         | models.Q(transfer__public_id=attachment.transaction_key)
     )
     has_access = attachment.user_id == request.user.id or matching_entries.filter(
-        account__collaborator_shares__user=request.user,
-        account__collaborator_shares__revoked_at__isnull=True,
+        account_id__in=active_shared_account_ids(request.user)
     ).exists()
     if not has_access:
         raise Http404
+    content_type = attachment_content_type(attachment.original_name)
     response = HttpResponse(
         decompress_attachment_data(attachment.file_data),
-        content_type=safe_response_content_type(attachment.mime_type),
+        content_type=content_type,
     )
     response["Content-Disposition"] = content_disposition_header(
-        "attachment", attachment.original_name
+        not attachment_disposition_is_inline(content_type),
+        attachment.original_name,
     )
     response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
     return response
 
 

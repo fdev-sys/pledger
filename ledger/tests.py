@@ -67,6 +67,7 @@ from .context_processors import git_commit_label
 from .forms import FinancialRequestForm
 from .services import (
     add_attachment,
+    block_contact,
     create_project_entry,
     delete_project_entry,
     create_transaction,
@@ -604,6 +605,128 @@ class FinancialRequestTests(TestCase):
                 self.assertEqual(decompress_attachment_data(stored), sample)
 
         self.assertEqual(decompress_attachment_data(b"legacy raw data"), b"legacy raw data")
+
+    def test_supported_attachments_open_inline_and_documents_download(self):
+        from .services import add_attachment
+
+        pdf = add_attachment(
+            user=self.owner,
+            transaction_key=self.entry.public_id,
+            uploaded_file=SimpleUploadedFile(
+                "inline.pdf",
+                b"%PDF-1.7\nproof",
+                content_type="application/pdf",
+            ),
+        )
+        document = add_attachment(
+            user=self.owner,
+            transaction_key=self.entry.public_id,
+            uploaded_file=SimpleUploadedFile(
+                "document.docx",
+                b"PK document",
+                content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ),
+        )
+
+        pdf_response = self.client.get(
+            reverse("attachment_download", args=(pdf.id,))
+        )
+        document_response = self.client.get(
+            reverse("attachment_download", args=(document.id,))
+        )
+
+        self.assertIn("inline", pdf_response["Content-Disposition"])
+        self.assertIn("attachment", document_response["Content-Disposition"])
+        self.assertEqual(pdf_response["X-Content-Type-Options"], "nosniff")
+
+    def test_attachment_mime_type_cannot_be_spoofed(self):
+        from .services import add_attachment
+
+        attachment = add_attachment(
+            user=self.owner,
+            transaction_key=self.entry.public_id,
+            uploaded_file=SimpleUploadedFile(
+                "spoof.png",
+                b"<svg onload=alert(1)>",
+                content_type="image/svg+xml",
+            ),
+        )
+
+        response = self.client.get(
+            reverse("attachment_download", args=(attachment.id,))
+        )
+
+        self.assertEqual(attachment.mime_type, "image/png")
+        self.assertEqual(response["Content-Type"], "image/png")
+        self.assertIn("inline", response["Content-Disposition"])
+
+    def test_blocking_contact_revokes_share_and_stale_chat_attachment(self):
+        upload = SimpleUploadedFile(
+            "private.pdf",
+            b"%PDF private",
+            content_type="application/pdf",
+        )
+        self.submit_request(
+            request_type=FinancialRequest.ATTACHMENT,
+            description="",
+            amount="",
+            attachment=upload,
+        )
+        chat_attachment = ChatAttachment.objects.get()
+
+        self.client.force_login(self.owner)
+        block_contact(contact=self.contact, user=self.owner)
+        self.share.refresh_from_db()
+        self.assertIsNotNone(self.share.revoked_at)
+
+        self.client.force_login(self.contributor)
+        self.assertEqual(
+            self.client.get(
+                reverse("account_detail", args=(self.account.id,))
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(
+                reverse("chat_attachment_download", args=(chat_attachment.id,))
+            ).status_code,
+            404,
+        )
+
+    def test_shared_destination_does_not_expose_transfer_source_or_breakdowns(self):
+        destination = Account.objects.create(
+            user=self.owner,
+            account_code="PRIVATE-DEST",
+            name="Shared destination",
+        )
+        transfer = create_transfer(
+            user=self.owner,
+            source_account=self.account,
+            destination_account=destination,
+            amount="10.00",
+            narration="Private transfer",
+        )
+        withdrawal = transfer.transactions.get(kind=Transaction.WITHDRAWAL)
+        TransactionBreakdown.objects.create(
+            transaction=withdrawal,
+            description="Secret source detail",
+            amount="10.00",
+        )
+        AccountShare.objects.create(
+            account=destination,
+            user=self.contributor,
+            granted_by=self.owner,
+            role=AccountShare.CONTRIBUTOR,
+        )
+        destination_entry = transfer.transactions.get(kind=Transaction.DEPOSIT)
+
+        response = self.client.get(
+            reverse("transaction_detail", args=(destination_entry.id,))
+        )
+
+        self.assertContains(response, destination.name)
+        self.assertNotContains(response, self.account.name)
+        self.assertNotContains(response, "Secret source detail")
 
     def test_owner_can_request_validation_and_collaborator_can_accept(self):
         self.client.force_login(self.owner)
@@ -1910,7 +2033,7 @@ class AccountViewGrantTests(TestCase):
         )
         self.assertEqual(attachment_response.status_code, 302)
 
-    def test_shared_transfer_counterparty_sees_source_subtransactions(self):
+    def test_shared_transfer_counterparty_does_not_see_source_subtransactions(self):
         destination = Account.objects.create(
             user=self.owner,
             account_code="TRANSFER-IN",
@@ -1941,8 +2064,7 @@ class AccountViewGrantTests(TestCase):
             reverse("account_view_transaction", args=(grant.access_id, deposit.id))
         )
 
-        self.assertContains(response, breakdown.description)
-        self.assertContains(response, breakdown.amount)
+        self.assertNotContains(response, breakdown.description)
         self.assertEqual(withdrawal.breakdowns.count(), 1)
         self.assertEqual(deposit.breakdowns.count(), 0)
 

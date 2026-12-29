@@ -11,10 +11,10 @@
 <section class="box detail-grid">
   <p><strong>Date</strong><br>{{ entry.occurred_at }}</p>
   <p><strong>Type</strong><br>{% if entry.closing_boundary %}<span class="badge badge-muted">Year-end closing</span>{% elif entry.transfer %}<span class="badge badge-muted">Local transfer</span>{% else %}{{ entry.display_kind }}{% endif %}</p>
-  <p><strong>Account</strong><br>{% if entry.transfer %}{% include "ledger/_transfer_accounts.html" with transfer=entry.transfer %}{% else %}{{ entry.account }}{% endif %}</p>
+  <p><strong>Account</strong><br>{% if entry.transfer and not is_shared_transaction %}{% include "ledger/_transfer_accounts.html" with transfer=entry.transfer %}{% else %}{{ entry.account }}{% endif %}</p>
   <p><strong>Label</strong><br>{{ entry.label }}</p>
-  <p><strong>Amount</strong><br>{% if entry.transfer %}{{ entry.transfer.amount }}{% else %}{{ entry.signed_amount }}{% endif %}</p>
-  <p><strong>Fee</strong><br>{% if entry.transfer %}{{ entry.transfer.fee }}{% else %}{{ entry.fee }}{% endif %}</p>
+  <p><strong>Amount</strong><br>{% if entry.transfer and not is_shared_transaction %}{{ entry.transfer.amount }}{% else %}{{ entry.signed_amount }}{% endif %}</p>
+  <p><strong>Fee</strong><br>{% if entry.transfer and not is_shared_transaction %}{{ entry.transfer.fee }}{% else %}{{ entry.fee }}{% endif %}</p>
   <p><strong>Narration</strong><br>{{ entry.narration }}</p>
   <p><strong>Details</strong><br>{{ entry.details|default:"-"|linebreaksbr }}</p>
   <p><strong>Collaboration validation</strong><br>
@@ -63,7 +63,7 @@
   {% if not is_shared_transaction %}<form method="post" enctype="multipart/form-data">{% csrf_token %}<input type="hidden" name="action" value="upload_attachment">{{ attachment_form.as_p }}<button type="submit">Upload</button></form>{% endif %}
   <ul class="attachment-list">
   {% for attachment in attachments %}<li>
-    <a href="{% url 'attachment_download' attachment.id %}">{{ attachment.original_name }}</a> ({{ attachment.file_size }} bytes)
+    <a href="{% url 'attachment_download' attachment.id %}" target="_blank" rel="noopener">{{ attachment.original_name }}</a> ({{ attachment.file_size }} bytes)
     {% if not is_shared_transaction %}<form class="inline-form" method="post" action="{% url 'attachment_delete' attachment.id %}">{% csrf_token %}<button class="link-button" type="submit">Delete</button></form>{% endif %}
   </li>{% empty %}<li>No attachments.</li>{% endfor %}
   </ul>

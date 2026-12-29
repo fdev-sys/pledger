@@ -26,7 +26,7 @@
                 {% if message.financial_request.payload.amount %}<span>Amount <b>{{ message.financial_request.payload.amount }}</b></span>{% endif %}
                 {% if message.financial_request.payload.kind %}<span>Kind <b>{{ message.financial_request.payload.kind }}</b></span>{% endif %}
               </div>
-              {% if message.financial_request.attachment %}<a href="{% url 'chat_attachment_download' message.financial_request.attachment.id %}">{{ message.financial_request.attachment.original_name }}</a>{% endif %}
+              {% if message.financial_request.attachment %}<a href="{% url 'chat_attachment_download' message.financial_request.attachment.id %}" target="_blank" rel="noopener">{{ message.financial_request.attachment.original_name }}</a>{% endif %}
               <div class="request-state">
                 {% if message.financial_request.status == 'pending' %}
                   {% if message.financial_request.request_type == 'validation' and message.financial_request.message.sender_id != request.user.id or message.financial_request.request_type != 'validation' and message.financial_request.account.user_id == request.user.id %}
@@ -152,6 +152,8 @@
           const link = document.createElement("a");
           link.href = `/chat-attachments/${request.attachment.id}/`;
           link.textContent = request.attachment.name;
+          link.target = "_blank";
+          link.rel = "noopener";
           card.appendChild(link);
         }
         const state = document.createElement("div");

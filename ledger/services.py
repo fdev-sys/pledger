@@ -47,6 +47,28 @@ ALLOWED_ATTACHMENT_EXTENSIONS = {
     ".odt", ".ods", ".ppt", ".pptx",
 }
 ATTACHMENT_COMPRESSION_PREFIX = b"PLEDGER-ZLIB1\0"
+ATTACHMENT_MIME_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+    ".pdf": "application/pdf",
+    ".doc": "application/msword",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xls": "application/vnd.ms-excel",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".txt": "text/plain; charset=utf-8",
+    ".csv": "text/csv; charset=utf-8",
+    ".rtf": "application/rtf",
+    ".odt": "application/vnd.oasis.opendocument.text",
+    ".ods": "application/vnd.oasis.opendocument.spreadsheet",
+    ".ppt": "application/vnd.ms-powerpoint",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+}
 
 
 def ensure_user_setup(user):
@@ -129,6 +151,7 @@ def remove_contact(*, contact, user):
     contact.status = Contact.REMOVED
     contact.responded_at = timezone.now()
     contact.save(update_fields=("status", "responded_at", "updated_at"))
+    _revoke_contact_account_shares(contact)
     return contact
 
 
@@ -154,7 +177,34 @@ def block_contact(*, contact, user):
     contact.blocked_by = user
     contact.responded_at = timezone.now()
     contact.save(update_fields=("status", "blocked_by", "responded_at", "updated_at"))
+    _revoke_contact_account_shares(contact)
     return contact
+
+
+def _revoke_contact_account_shares(contact):
+    now = timezone.now()
+    AccountShare.objects.filter(
+        Q(account__user=contact.user_a, user=contact.user_b)
+        | Q(account__user=contact.user_b, user=contact.user_a),
+        revoked_at__isnull=True,
+    ).update(revoked_at=now)
+
+
+def active_shared_account_ids(user):
+    accepted_contacts = Contact.objects.filter(
+        status=Contact.ACCEPTED,
+    ).filter(
+        Q(user_a_id=user.pk, user_b_id=OuterRef("account__user_id"))
+        | Q(user_b_id=user.pk, user_a_id=OuterRef("account__user_id"))
+    )
+    return AccountShare.objects.filter(
+        user=user,
+        revoked_at__isnull=True,
+    ).annotate(
+        contact_is_accepted=Exists(accepted_contacts)
+    ).filter(
+        contact_is_accepted=True
+    ).values_list("account_id", flat=True)
 
 
 @transaction.atomic
@@ -418,9 +468,7 @@ def create_financial_request(
             conversation=conversation,
             uploaded_by=sender,
             original_name=original_name,
-            mime_type=safe_response_content_type(
-                uploaded_file.content_type or mimetypes.guess_type(original_name)[0]
-            ),
+            mime_type=attachment_content_type(original_name),
             file_size=len(data),
             file_data=compress_attachment_data(data),
         )
@@ -1226,6 +1274,28 @@ def safe_response_content_type(value):
     return "application/octet-stream"
 
 
+def attachment_content_type(filename):
+    return ATTACHMENT_MIME_TYPES.get(
+        Path(str(filename)).suffix.lower(),
+        "application/octet-stream",
+    )
+
+
+def attachment_disposition_is_inline(mime_type):
+    content_type = safe_response_content_type(mime_type).split(";", 1)[0].lower()
+    return content_type in {
+        "image/jpeg",
+        "image/png",
+        "image/gif",
+        "image/webp",
+        "image/bmp",
+        "image/tiff",
+        "application/pdf",
+        "text/plain",
+        "text/csv",
+    }
+
+
 @transaction.atomic
 def add_attachment(*, user, transaction_key, uploaded_file):
     original_name = safe_attachment_name(uploaded_file.name)
@@ -1241,9 +1311,7 @@ def add_attachment(*, user, transaction_key, uploaded_file):
         raise ValidationError(
             f"Attachment limit exceeded. Only {remaining / 1024 / 1024:.2f} MB remains."
         )
-    mime_type = safe_response_content_type(
-        uploaded_file.content_type or mimetypes.guess_type(original_name)[0]
-    )
+    mime_type = attachment_content_type(original_name)
     attachment = TransactionAttachment.objects.create(
         user=user,
         transaction_key=transaction_key,
