@@ -21,6 +21,12 @@ from .models import (
     ProjectAccount,
     ProjectEntry,
     ProjectFunding,
+    ProjectTransactionAttachment,
+    ProjectTransactionBreakdown,
+    ProjectMembership,
+    ProjectConversation,
+    ProjectMessage,
+    ProjectRequest,
     AccountOwner,
     Transaction,
     TransactionAttachment,
@@ -76,6 +82,12 @@ admin.site.register(Project)
 admin.site.register(ProjectAccount)
 admin.site.register(ProjectEntry)
 admin.site.register(ProjectFunding)
+admin.site.register(ProjectTransactionAttachment)
+admin.site.register(ProjectTransactionBreakdown)
+admin.site.register(ProjectMembership)
+admin.site.register(ProjectConversation)
+admin.site.register(ProjectMessage)
+admin.site.register(ProjectRequest)
 admin.site.register(FinancialSnapshot)
 admin.site.register(FinancialSnapshotEntry)
 admin.site.register(FinancialSnapshotJustification)

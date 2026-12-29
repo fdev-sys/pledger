@@ -28,4 +28,24 @@
   <section class="box empty-state"><h2>No {{ active_status }} projects</h2><p class="muted">Choose another status view or create a new project.</p><a class="button" href="{% url 'project_create' %}">Create project</a></section>
   {% endfor %}
 </section>
+{% if shared_projects %}
+<h2>Shared with me</h2>
+<section class="project-grid">
+  {% for project in shared_projects %}
+  <article class="box project-card">
+    <div class="project-card-title">
+      <h2><a href="{% url 'project_detail' project.id %}">{{ project.name }}</a></h2>
+      <span class="muted">{{ project.user.username }} · Shared</span>
+    </div>
+    <p class="muted">{{ project.description|default:"No description"|truncatechars:120 }}</p>
+    <div class="project-metrics">
+      <div><span>Funded</span><strong>{{ project.funded_amount }}</strong></div>
+      <div><span>Available</span><strong>{{ project.available_balance }}</strong></div>
+    </div>
+    <a class="button secondary" href="{% url 'project_detail' project.id %}">Open project</a>
+    <a class="button secondary" href="{% url 'project_chat' project.id %}">Project chat</a>
+  </article>
+  {% endfor %}
+</section>
+{% endif %}
 {% endblock %}

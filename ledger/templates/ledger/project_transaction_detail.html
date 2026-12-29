@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}{{ transaction.narration }} | {{ project.code }}{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <a class="back-link" href="{% url 'project_detail' project.id %}">{{ project.code }}</a>
+    <h1>{% if transaction_kind == 'funding' %}Project funding{% else %}Project transaction{% endif %}</h1>
+  </div>
+</div>
+<section class="box detail-grid">
+  <p><strong>Date</strong><br>{{ transaction.occurred_at }}</p>
+  <p><strong>Type</strong><br>{% if transaction_kind == 'funding' %}Funding{% else %}Internal transfer{% endif %}</p>
+  {% if transaction_kind == 'entry' %}
+    <p><strong>From</strong><br>{{ transaction.source_account|default:"Project pool" }}</p>
+    <p><strong>To</strong><br>{{ transaction.destination_account|default:"Project pool" }}</p>
+  {% endif %}
+  <p><strong>Amount</strong><br>{{ transaction.amount }}</p>
+  <p><strong>Narration</strong><br>{{ transaction.narration }}</p>
+</section>
+<section class="box">
+  <h2>Subtransactions</h2>
+  <p class="muted">Amount: {{ transaction.amount }} · Recorded: {{ breakdown_total }} · Remaining: {{ breakdown_remaining }}</p>
+  {% if breakdowns %}
+    <div class="table-wrap"><table>
+      <thead><tr><th>Narration</th><th>Amount</th><th>Action</th></tr></thead>
+      <tbody>{% for breakdown in breakdowns %}<tr><td>{{ breakdown.description }}</td><td>{{ breakdown.amount }}</td><td>{% if not is_shared_project %}<form class="inline-form" method="post" action="{% url 'project_breakdown_delete' project.id transaction_kind transaction.id breakdown.id %}">{% csrf_token %}<button class="link-button danger-link" type="submit">Delete</button></form>{% endif %}</td></tr>{% endfor %}</tbody>
+    </table></div>
+  {% else %}<p>No subtransactions recorded.</p>{% endif %}
+  {% if project.active and not is_shared_project and breakdown_remaining > 0 %}
+    <form method="post" class="subtransaction-form">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="add_breakdown">
+      {{ breakdown_form.as_p }}
+      <button type="submit">Add subtransaction</button>
+    </form>
+  {% endif %}
+</section>
+<section class="box">
+  <h2>Attachments</h2>
+  {% if project.active and not is_shared_project %}
+    <form method="post" enctype="multipart/form-data">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="upload_attachment">
+      {{ attachment_form.as_p }}
+      <button type="submit">Upload attachment</button>
+    </form>
+  {% endif %}
+  <ul class="attachment-list">
+    {% for attachment in attachments %}
+      <li>
+        <a href="{% url 'project_attachment_download' project.id attachment.id %}" target="_blank" rel="noopener">{{ attachment.original_name }}</a>
+        ({{ attachment.file_size }} bytes)
+        {% if not is_shared_project %}<form class="inline-form" method="post" action="{% url 'project_attachment_delete' project.id attachment.id %}">{% csrf_token %}<button class="link-button" type="submit">Delete</button></form>{% endif %}
+      </li>
+    {% empty %}<li>No attachments.</li>{% endfor %}
+  </ul>
+</section>
+{% endblock %}

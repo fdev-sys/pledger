@@ -978,6 +978,280 @@ class ProjectEntry(models.Model):
             raise ValidationError("Destination account must belong to this project.")
 
 
+class ProjectTransactionAttachment(models.Model):
+    project = models.ForeignKey(
+        Project,
+        related_name="attachments",
+        on_delete=models.CASCADE,
+    )
+    funding = models.ForeignKey(
+        ProjectFunding,
+        related_name="attachments",
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+    )
+    entry = models.ForeignKey(
+        ProjectEntry,
+        related_name="attachments",
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+    )
+    original_name = models.CharField(max_length=255)
+    mime_type = models.CharField(max_length=120)
+    file_size = models.PositiveIntegerField()
+    file_data = models.BinaryField()
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="project_transaction_attachments",
+        on_delete=models.CASCADE,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("created_at", "id")
+
+    def clean(self):
+        super().clean()
+        if bool(self.funding_id) == bool(self.entry_id):
+            raise ValidationError("Choose exactly one project funding or entry.")
+        target = self.funding or self.entry
+        if target and target.project_id != self.project_id:
+            raise ValidationError("The attachment target must belong to this project.")
+        if self.uploaded_by_id and self.project_id:
+            if self.project.user_id != self.uploaded_by_id:
+                raise ValidationError("Only the project owner can upload directly.")
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+    def __str__(self):
+        return self.original_name
+
+
+class ProjectTransactionBreakdown(models.Model):
+    funding = models.ForeignKey(
+        ProjectFunding,
+        related_name="breakdowns",
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+    )
+    entry = models.ForeignKey(
+        ProjectEntry,
+        related_name="breakdowns",
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+    )
+    description = models.CharField(max_length=500)
+    amount = models.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("created_at", "id")
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0),
+                name="project_transaction_breakdown_positive",
+            )
+        ]
+
+    def clean(self):
+        super().clean()
+        self.description = str(self.description or "").strip()
+        if not self.description:
+            raise ValidationError("Subtransaction narration is required.")
+        if bool(self.funding_id) == bool(self.entry_id):
+            raise ValidationError("Choose exactly one project funding or entry.")
+        if self.amount is not None and self.amount <= 0:
+            raise ValidationError("Subtransaction amount must be greater than zero.")
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.description}: {self.amount}"
+
+
+class ProjectMembership(models.Model):
+    VIEWER = "viewer"
+    CONTRIBUTOR = "contributor"
+    ROLES = ((VIEWER, "Viewer"), (CONTRIBUTOR, "Contributor"))
+
+    project = models.ForeignKey(
+        Project,
+        related_name="memberships",
+        on_delete=models.CASCADE,
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="project_memberships",
+        on_delete=models.CASCADE,
+    )
+    granted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="project_memberships_granted",
+        on_delete=models.CASCADE,
+    )
+    role = models.CharField(max_length=12, choices=ROLES, default=CONTRIBUTOR)
+    created_at = models.DateTimeField(auto_now_add=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("project", "user"),
+                name="unique_project_member",
+            )
+        ]
+        ordering = ("user__username",)
+
+    def clean(self):
+        super().clean()
+        if self.project_id and self.granted_by_id:
+            if self.project.user_id != self.granted_by_id:
+                raise ValidationError("Only the project owner can add members.")
+        if self.project_id and self.user_id and self.project.user_id == self.user_id:
+            raise ValidationError("The project owner does not need membership.")
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+
+class ProjectConversation(models.Model):
+    project = models.OneToOneField(
+        Project,
+        related_name="conversation",
+        on_delete=models.CASCADE,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_message_at = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self):
+        return f"Chat: {self.project}"
+
+
+class ProjectMessage(models.Model):
+    conversation = models.ForeignKey(
+        ProjectConversation,
+        related_name="messages",
+        on_delete=models.CASCADE,
+    )
+    sender = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="project_messages",
+        on_delete=models.CASCADE,
+    )
+    body = models.TextField()
+    client_id = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("created_at", "id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("sender", "client_id"),
+                name="unique_project_message_client_id",
+            )
+        ]
+
+    def clean(self):
+        super().clean()
+        self.body = str(self.body or "").strip()
+        if not self.body:
+            raise ValidationError("Message text is required.")
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+
+class ProjectChatAttachment(models.Model):
+    conversation = models.ForeignKey(
+        ProjectConversation,
+        related_name="chat_attachments",
+        on_delete=models.CASCADE,
+    )
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="project_chat_attachments",
+        on_delete=models.CASCADE,
+    )
+    original_name = models.CharField(max_length=255)
+    mime_type = models.CharField(max_length=120)
+    file_size = models.PositiveIntegerField()
+    file_data = models.BinaryField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class ProjectRequest(models.Model):
+    ATTACHMENT = "attachment"
+    SUBTRANSACTION = "subtransaction"
+    ENTRY = "entry"
+    TYPES = (
+        (ATTACHMENT, "Project attachment"),
+        (SUBTRANSACTION, "Project subtransaction"),
+        (ENTRY, "Internal project transaction"),
+    )
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    STATUSES = (
+        (PENDING, "Pending"),
+        (ACCEPTED, "Accepted"),
+        (REJECTED, "Rejected"),
+    )
+
+    message = models.OneToOneField(
+        ProjectMessage,
+        related_name="project_request",
+        on_delete=models.CASCADE,
+    )
+    request_type = models.CharField(max_length=20, choices=TYPES)
+    funding = models.ForeignKey(
+        ProjectFunding,
+        related_name="collaboration_requests",
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+    )
+    entry = models.ForeignKey(
+        ProjectEntry,
+        related_name="collaboration_requests",
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+    )
+    attachment = models.OneToOneField(
+        ProjectChatAttachment,
+        related_name="project_request",
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+    )
+    payload = models.JSONField(default=dict)
+    status = models.CharField(max_length=12, choices=STATUSES, default=PENDING)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="project_requests_reviewed",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    review_reason = models.CharField(max_length=500, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
 class InvestmentAccount(models.Model):
     FUND_MANAGER = "fund_manager"
     PSX = "psx"

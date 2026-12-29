@@ -21,6 +21,11 @@ from .models import (
     InvestmentPayout,
     Project,
     ProjectAccount,
+    ProjectFunding,
+    ProjectTransactionBreakdown,
+    ProjectConversation,
+    ProjectMembership,
+    ProjectRequest,
     AccountOwner,
     Transaction,
     TransactionBreakdown,
@@ -568,6 +573,164 @@ class ProjectAccountForm(forms.ModelForm):
 class ProjectFundingForm(forms.Form):
     amount = forms.DecimalField(max_digits=18, decimal_places=2, min_value=0.01)
     narration = forms.CharField(max_length=500, widget=forms.Textarea(attrs={"rows": 3}))
+
+
+class ProjectTransactionBreakdownForm(forms.ModelForm):
+    class Meta:
+        model = ProjectTransactionBreakdown
+        fields = ("description", "amount")
+        widgets = {
+            "description": forms.TextInput(
+                attrs={"placeholder": "What is this portion for?"}
+            ),
+            "amount": forms.NumberInput(
+                attrs={"step": "0.01", "min": "0.01"}
+            ),
+        }
+        labels = {"description": "Narration"}
+
+    def __init__(self, *args, transaction=None, **kwargs):
+        self.project_transaction = transaction
+        super().__init__(*args, **kwargs)
+        if transaction is not None:
+            if isinstance(transaction, ProjectFunding):
+                self.instance.funding = transaction
+            else:
+                self.instance.entry = transaction
+            used = (
+                transaction.breakdowns.aggregate(total=Sum("amount"))["total"]
+                or Decimal("0")
+            )
+            self.fields["amount"].widget.attrs["max"] = str(
+                max(Decimal("0.01"), transaction.amount - used)
+            )
+
+    def clean(self):
+        cleaned = super().clean()
+        amount = cleaned.get("amount")
+        if amount is not None and self.project_transaction is not None:
+            used = (
+                self.project_transaction.breakdowns.exclude(
+                    pk=getattr(self.instance, "pk", None)
+                ).aggregate(total=Sum("amount"))["total"]
+                or Decimal("0")
+            )
+            if used + amount > self.project_transaction.amount:
+                self.add_error(
+                    "amount",
+                    "Subtransactions cannot exceed the project transaction amount.",
+                )
+        return cleaned
+
+
+class ProjectMembershipForm(forms.Form):
+    contact = forms.ModelChoiceField(queryset=Contact.objects.none())
+
+    def __init__(self, *args, project=None, user=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        contacts = Contact.objects.filter(
+            Q(user_a=user) | Q(user_b=user),
+            status=Contact.ACCEPTED,
+        ).select_related("user_a", "user_b")
+        existing_ids = ProjectMembership.objects.filter(
+            project=project,
+            revoked_at__isnull=True,
+        ).values_list("user_id", flat=True)
+        choices = [
+            contact
+            for contact in contacts
+            if contact.other_user(user).pk not in existing_ids
+        ]
+        self.fields["contact"].queryset = Contact.objects.filter(
+            pk__in=[contact.pk for contact in choices]
+        )
+        self.fields["contact"].label_from_instance = (
+            lambda contact: contact.other_user(user).username
+        )
+
+
+class ProjectMessageForm(forms.Form):
+    body = forms.CharField(
+        max_length=5000,
+        widget=forms.Textarea(
+            attrs={"rows": 2, "placeholder": "Message the project…"}
+        ),
+    )
+    client_id = forms.CharField(max_length=64, widget=forms.HiddenInput)
+
+
+class ProjectRequestForm(forms.Form):
+    request_type = forms.ChoiceField(choices=ProjectRequest.TYPES)
+    target_type = forms.ChoiceField(
+        choices=(("entry", "Internal transaction"), ("funding", "Funding")),
+        required=False,
+    )
+    target_id = forms.IntegerField(required=False, min_value=1)
+    amount = forms.DecimalField(
+        max_digits=18,
+        decimal_places=2,
+        min_value=0.01,
+        required=False,
+    )
+    narration = forms.CharField(max_length=500, required=False)
+    source_account = forms.ModelChoiceField(
+        queryset=ProjectAccount.objects.none(),
+        required=False,
+    )
+    destination_account = forms.ModelChoiceField(
+        queryset=ProjectAccount.objects.none(),
+        required=False,
+    )
+    attachment = forms.FileField(required=False)
+    client_id = forms.CharField(max_length=64, widget=forms.HiddenInput)
+
+    def __init__(self, *args, project=None, **kwargs):
+        self.project = project
+        self.target = None
+        super().__init__(*args, **kwargs)
+        accounts = ProjectAccount.objects.filter(project=project, active=True)
+        self.fields["source_account"].queryset = accounts
+        self.fields["destination_account"].queryset = accounts
+        self.fields["source_account"].help_text = "Blank means project pool."
+        self.fields["destination_account"].help_text = "Blank means project pool."
+
+    def clean(self):
+        cleaned = super().clean()
+        request_type = cleaned.get("request_type")
+        if request_type in (ProjectRequest.ATTACHMENT, ProjectRequest.SUBTRANSACTION):
+            if not cleaned.get("target_type") or not cleaned.get("target_id"):
+                self.add_error("target_id", "Choose a project transaction.")
+            elif cleaned["target_type"] == "funding":
+                self.target = ProjectFunding.objects.filter(
+                    project=self.project,
+                    pk=cleaned["target_id"],
+                ).first()
+            else:
+                self.target = ProjectEntry.objects.filter(
+                    project=self.project,
+                    pk=cleaned["target_id"],
+                ).first()
+            if self.target is None:
+                self.add_error("target_id", "The project transaction was not found.")
+        if request_type == ProjectRequest.ATTACHMENT and not cleaned.get("attachment"):
+            self.add_error("attachment", "Choose an attachment.")
+        if request_type == ProjectRequest.SUBTRANSACTION:
+            if not cleaned.get("amount") or not cleaned.get("narration"):
+                self.add_error(None, "Enter an amount and narration.")
+        if request_type == ProjectRequest.ENTRY:
+            if not cleaned.get("amount") or not cleaned.get("narration"):
+                self.add_error(None, "Enter an amount and narration.")
+            if not cleaned.get("source_account") and not cleaned.get("destination_account"):
+                self.add_error(None, "Choose a source or destination account.")
+            if (
+                cleaned.get("source_account")
+                and cleaned.get("source_account") == cleaned.get("destination_account")
+            ):
+                self.add_error(
+                    "destination_account",
+                    "Choose two different project accounts.",
+                )
+        return cleaned
 
 
 class ProjectEntryForm(forms.Form):

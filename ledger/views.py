@@ -16,7 +16,7 @@ from django.urls import reverse, reverse_lazy
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.db.models import Sum
-from django.http import Http404, HttpResponse, JsonResponse
+from django.http import Http404, HttpResponse, HttpResponseBase, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils.cache import patch_cache_control
 from django.utils.http import content_disposition_header
@@ -52,6 +52,10 @@ from .forms import (
     ProjectEntryForm,
     ProjectForm,
     ProjectFundingForm,
+    ProjectTransactionBreakdownForm,
+    ProjectMembershipForm,
+    ProjectMessageForm,
+    ProjectRequestForm,
     RegistrationForm,
     TransactionBreakdownForm,
     TransactionBreakdownInlineFormSetFactory,
@@ -80,6 +84,13 @@ from .models import (
     ProjectAccount,
     ProjectEntry,
     ProjectFunding,
+    ProjectTransactionAttachment,
+    ProjectTransactionBreakdown,
+    ProjectMembership,
+    ProjectConversation,
+    ProjectChatAttachment,
+    ProjectMessage,
+    ProjectRequest,
     Transaction,
     TransactionAttachment,
     TransactionBreakdown,
@@ -91,6 +102,7 @@ from .services import (
     active_shared_account_ids,
     attachment_content_type,
     capture_financial_snapshot,
+    add_project_attachment,
     create_transaction,
     create_transfer,
     decompress_attachment_data,
@@ -124,6 +136,13 @@ from .services import (
     revoke_account_share,
     create_financial_request,
     review_financial_request,
+    active_project_ids,
+    can_access_project,
+    add_project_member,
+    revoke_project_member,
+    send_project_message,
+    create_project_request,
+    review_project_request,
 )
 from .year_end import reschedule_year_ends
 
@@ -535,10 +554,21 @@ def project_list(request):
     elif status != "all":
         status = "active"
         projects = projects.filter(active=True)
+    shared_projects = Project.objects.filter(
+        pk__in=active_project_ids(request.user)
+    )
+    if status == "archived":
+        shared_projects = shared_projects.filter(active=False)
+    elif status == "active":
+        shared_projects = shared_projects.filter(active=True)
     return render(
         request,
         "ledger/project_list.html",
-        {"projects": projects, "active_status": status},
+        {
+            "projects": projects,
+            "shared_projects": shared_projects.select_related("user"),
+            "active_status": status,
+        },
     )
 
 
@@ -564,7 +594,13 @@ def project_create(request):
 
 @login_required
 def project_detail(request, project_id):
-    project = get_object_or_404(Project, id=project_id, user=request.user)
+    project = get_object_or_404(
+        Project.objects.filter(
+            models.Q(user=request.user)
+            | models.Q(pk__in=active_project_ids(request.user))
+        ),
+        id=project_id,
+    )
     accounts = ProjectAccount.objects.filter(project=project)
     entries = ProjectEntry.objects.filter(project=project).select_related(
         "source_account", "destination_account", "reverses"
@@ -578,7 +614,223 @@ def project_detail(request, project_id):
             "accounts": accounts,
             "entries": entries,
             "fundings": fundings,
+            "is_shared_project": project.user_id != request.user.id,
+            "membership_form": (
+                ProjectMembershipForm(project=project, user=request.user)
+                if project.user_id == request.user.id
+                else None
+            ),
+            "project_memberships": project.memberships.select_related("user"),
         },
+    )
+
+
+@login_required
+@require_POST
+def project_member_add(request, project_id):
+    project = get_object_or_404(Project, id=project_id, user=request.user)
+    form = ProjectMembershipForm(
+        request.POST,
+        project=project,
+        user=request.user,
+    )
+    if form.is_valid():
+        try:
+            add_project_member(
+                project=project,
+                contact=form.cleaned_data["contact"],
+                owner=request.user,
+            )
+        except ValidationError as error:
+            messages.error(request, error.messages[0])
+        else:
+            messages.success(request, "Project member added.")
+    return redirect("project_detail", project_id=project.id)
+
+
+@login_required
+@require_POST
+def project_member_revoke(request, project_id, membership_id):
+    project = get_object_or_404(Project, id=project_id, user=request.user)
+    membership = get_object_or_404(
+        ProjectMembership,
+        id=membership_id,
+        project=project,
+    )
+    revoke_project_member(
+        project=project,
+        membership=membership,
+        owner=request.user,
+    )
+    messages.success(request, "Project membership revoked.")
+    return redirect("project_detail", project_id=project.id)
+
+
+@login_required
+def project_chat(request, project_id):
+    project = get_object_or_404(
+        Project,
+        id=project_id,
+    )
+    if not can_access_project(project, request.user):
+        raise Http404
+    conversation, _ = ProjectConversation.objects.get_or_create(project=project)
+    request_submission = (
+        request.method == "POST"
+        and request.POST.get("action") == "project_request"
+    )
+    message_form = ProjectMessageForm(
+        request.POST if request.method == "POST" and not request_submission else None,
+        initial={"client_id": uuid.uuid4().hex},
+    )
+    proposal_form = ProjectRequestForm(
+        request.POST if request_submission else None,
+        request.FILES if request_submission else None,
+        project=project,
+        initial={"client_id": uuid.uuid4().hex},
+    )
+    if request_submission and proposal_form.is_valid():
+        try:
+            project_request = create_project_request(
+                conversation=conversation,
+                sender=request.user,
+                request_type=proposal_form.cleaned_data["request_type"],
+                client_id=proposal_form.cleaned_data["client_id"],
+                target=proposal_form.target,
+                amount=proposal_form.cleaned_data["amount"],
+                narration=proposal_form.cleaned_data["narration"],
+                source_account=proposal_form.cleaned_data["source_account"],
+                destination_account=proposal_form.cleaned_data["destination_account"],
+                uploaded_file=proposal_form.cleaned_data["attachment"],
+            )
+        except ValidationError as error:
+            proposal_form.add_error(None, error)
+        else:
+            return redirect(
+                f"{reverse('project_chat', args=(project.id,))}"
+                f"#project-message-{project_request.message_id}"
+            )
+    elif request.method == "POST" and message_form.is_valid():
+        try:
+            message, _ = send_project_message(
+                conversation=conversation,
+                sender=request.user,
+                body=message_form.cleaned_data["body"],
+                client_id=message_form.cleaned_data["client_id"],
+            )
+        except ValidationError as error:
+            message_form.add_error("body", error)
+        else:
+            return redirect(
+                f"{reverse('project_chat', args=(project.id,))}"
+                f"#project-message-{message.id}"
+            )
+    chat_messages = conversation.messages.select_related(
+        "sender",
+        "project_request__reviewed_by",
+        "project_request__funding",
+        "project_request__entry",
+        "project_request__attachment",
+    ).order_by("-id")[:100]
+    return render(
+        request,
+        "ledger/project_chat.html",
+        {
+            "project": project,
+            "conversation": conversation,
+            "chat_messages": list(reversed(chat_messages)),
+            "message_form": message_form,
+            "proposal_form": proposal_form,
+            "project_transactions": list(project.entries.all())
+            + list(project.fundings.all()),
+            "members": project.memberships.filter(
+                revoked_at__isnull=True
+            ).select_related("user"),
+        },
+    )
+
+
+@login_required
+@require_POST
+def project_request_review(request, request_id, action):
+    if action not in ("accept", "reject"):
+        raise Http404
+    project_request = get_object_or_404(
+        ProjectRequest.objects.select_related(
+            "message__conversation__project"
+        ),
+        id=request_id,
+        message__conversation__project__user=request.user,
+    )
+    try:
+        review_project_request(
+            project_request=project_request,
+            owner=request.user,
+            accept=action == "accept",
+            reason=request.POST.get("reason", ""),
+        )
+    except ValidationError as error:
+        messages.error(request, error.messages[0])
+    return redirect(
+        "project_chat",
+        project_id=project_request.message.conversation.project_id,
+    )
+
+
+@login_required
+def project_chat_attachment_download(request, project_id, attachment_id):
+    attachment = get_object_or_404(
+        ProjectChatAttachment.objects.select_related("conversation__project"),
+        id=attachment_id,
+        conversation__project_id=project_id,
+    )
+    if not can_access_project(attachment.conversation.project, request.user):
+        raise Http404
+    content_type = attachment_content_type(attachment.original_name)
+    response = HttpResponse(
+        decompress_attachment_data(attachment.file_data),
+        content_type=content_type,
+    )
+    response["Content-Disposition"] = content_disposition_header(
+        not attachment_disposition_is_inline(content_type),
+        attachment.original_name,
+    )
+    response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@login_required
+@require_POST
+def project_breakdown_delete(
+    request, project_id, transaction_kind, transaction_id, breakdown_id
+):
+    project = get_object_or_404(Project, id=project_id, user=request.user)
+    filter_kwargs = (
+        {"funding_id": transaction_id}
+        if transaction_kind == "funding"
+        else {"entry_id": transaction_id}
+    )
+    breakdown = get_object_or_404(
+        ProjectTransactionBreakdown,
+        id=breakdown_id,
+        **filter_kwargs,
+    )
+    target = breakdown.funding or breakdown.entry
+    if target.project_id != project.id:
+        raise Http404
+    breakdown.delete()
+    messages.success(request, "Project subtransaction deleted.")
+    if transaction_kind == "funding":
+        return redirect(
+            "project_funding_detail",
+            project_id=project.id,
+            funding_id=transaction_id,
+        )
+    return redirect(
+        "project_entry_detail",
+        project_id=project.id,
+        entry_id=transaction_id,
     )
 
 
@@ -636,6 +888,149 @@ def project_entry_create(request, project_id):
         "ledger/form.html",
         {"form": form, "title": "Internal project transfer"},
     )
+
+
+def _project_transaction_context(request, project, transaction, transaction_kind):
+    breakdowns = transaction.breakdowns.all()
+    breakdown_total = (
+        breakdowns.aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    )
+    attachment_form = AttachmentForm(
+        request.POST if request.POST.get("action") == "upload_attachment" else None,
+        request.FILES if request.POST.get("action") == "upload_attachment" else None,
+    )
+    breakdown_form = ProjectTransactionBreakdownForm(
+        request.POST if request.POST.get("action") == "add_breakdown" else None,
+        transaction=transaction,
+    )
+    if request.method == "POST":
+        if request.POST.get("action") == "upload_attachment":
+            if attachment_form.is_valid():
+                try:
+                    add_project_attachment(
+                        project=project,
+                        user=request.user,
+                        uploaded_file=attachment_form.cleaned_data["attachment"],
+                        funding=transaction if transaction_kind == "funding" else None,
+                        entry=transaction if transaction_kind == "entry" else None,
+                    )
+                except ValidationError as error:
+                    attachment_form.add_error("attachment", error)
+                else:
+                    messages.success(request, "Attachment uploaded.")
+                    if transaction_kind == "funding":
+                        return redirect(
+                            "project_funding_detail",
+                            project_id=project.id,
+                            funding_id=transaction.id,
+                        )
+                    return redirect(
+                        "project_entry_detail",
+                        project_id=project.id,
+                        entry_id=transaction.id,
+                    )
+        elif request.POST.get("action") == "add_breakdown":
+            if breakdown_total >= transaction.amount:
+                breakdown_form.add_error(
+                    None,
+                    "The full project transaction amount is already allocated.",
+                )
+            elif breakdown_form.is_valid():
+                breakdown = breakdown_form.save(commit=False)
+                if transaction_kind == "funding":
+                    breakdown.funding = transaction
+                else:
+                    breakdown.entry = transaction
+                breakdown.save()
+                messages.success(request, "Subtransaction added.")
+                if transaction_kind == "funding":
+                    return redirect(
+                        "project_funding_detail",
+                        project_id=project.id,
+                        funding_id=transaction.id,
+                    )
+                return redirect(
+                    "project_entry_detail",
+                    project_id=project.id,
+                    entry_id=transaction.id,
+                )
+    return {
+        "project": project,
+        "transaction": transaction,
+        "transaction_kind": transaction_kind,
+        "breakdowns": breakdowns,
+        "breakdown_total": breakdown_total,
+        "breakdown_remaining": transaction.amount - breakdown_total,
+        "breakdown_form": breakdown_form,
+        "attachment_form": attachment_form,
+        "attachments": transaction.attachments.all(),
+        "is_shared_project": project.user_id != request.user.id,
+    }
+
+
+@login_required
+def project_funding_detail(request, project_id, funding_id):
+    project = get_object_or_404(Project, id=project_id)
+    if not can_access_project(project, request.user):
+        raise Http404
+    if project.user_id != request.user.id and request.method != "GET":
+        raise Http404
+    funding = get_object_or_404(ProjectFunding, id=funding_id, project=project)
+    context = _project_transaction_context(request, project, funding, "funding")
+    if isinstance(context, HttpResponseBase):
+        return context
+    return render(request, "ledger/project_transaction_detail.html", context)
+
+
+@login_required
+def project_entry_detail(request, project_id, entry_id):
+    project = get_object_or_404(Project, id=project_id)
+    if not can_access_project(project, request.user):
+        raise Http404
+    if project.user_id != request.user.id and request.method != "GET":
+        raise Http404
+    entry = get_object_or_404(ProjectEntry, id=entry_id, project=project)
+    context = _project_transaction_context(request, project, entry, "entry")
+    if isinstance(context, HttpResponseBase):
+        return context
+    return render(request, "ledger/project_transaction_detail.html", context)
+
+
+@login_required
+def project_attachment_download(request, project_id, attachment_id):
+    attachment = get_object_or_404(
+        ProjectTransactionAttachment.objects.select_related("project"),
+        id=attachment_id,
+        project_id=project_id,
+    )
+    if not can_access_project(attachment.project, request.user):
+        raise Http404
+    content_type = attachment_content_type(attachment.original_name)
+    response = HttpResponse(
+        decompress_attachment_data(attachment.file_data),
+        content_type=content_type,
+    )
+    response["Content-Disposition"] = content_disposition_header(
+        not attachment_disposition_is_inline(content_type),
+        attachment.original_name,
+    )
+    response["X-Content-Type-Options"] = "nosniff"
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
+@login_required
+@require_POST
+def project_attachment_delete(request, project_id, attachment_id):
+    attachment = get_object_or_404(
+        ProjectTransactionAttachment,
+        id=attachment_id,
+        project_id=project_id,
+        project__user=request.user,
+    )
+    attachment.delete()
+    messages.success(request, "Project attachment deleted.")
+    return redirect("project_detail", project_id=project_id)
 
 
 @login_required

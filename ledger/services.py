@@ -32,6 +32,13 @@ from .models import (
     ProjectAccount,
     ProjectEntry,
     ProjectFunding,
+    ProjectTransactionAttachment,
+    ProjectTransactionBreakdown,
+    ProjectConversation,
+    ProjectMessage,
+    ProjectMembership,
+    ProjectChatAttachment,
+    ProjectRequest,
     Message,
     FinancialRequest,
     Transaction,
@@ -188,6 +195,11 @@ def _revoke_contact_account_shares(contact):
         | Q(account__user=contact.user_b, user=contact.user_a),
         revoked_at__isnull=True,
     ).update(revoked_at=now)
+    ProjectMembership.objects.filter(
+        Q(project__user=contact.user_a, user=contact.user_b)
+        | Q(project__user=contact.user_b, user=contact.user_a),
+        revoked_at__isnull=True,
+    ).update(revoked_at=now)
 
 
 def active_shared_account_ids(user):
@@ -205,6 +217,28 @@ def active_shared_account_ids(user):
     ).filter(
         contact_is_accepted=True
     ).values_list("account_id", flat=True)
+
+
+def active_project_ids(user):
+    accepted_contacts = Contact.objects.filter(status=Contact.ACCEPTED).filter(
+        Q(user_a_id=user.pk, user_b_id=OuterRef("project__user_id"))
+        | Q(user_b_id=user.pk, user_a_id=OuterRef("project__user_id"))
+    )
+    return ProjectMembership.objects.filter(
+        user=user,
+        revoked_at__isnull=True,
+    ).annotate(
+        contact_is_accepted=Exists(accepted_contacts)
+    ).filter(
+        contact_is_accepted=True
+    ).values_list("project_id", flat=True)
+
+
+def can_access_project(project, user):
+    return (
+        project.user_id == user.pk
+        or active_project_ids(user).filter(project_id=project.pk).exists()
+    )
 
 
 @transaction.atomic
@@ -850,6 +884,251 @@ def fund_project(*, project, amount, narration, fee=0):
     funding.full_clean()
     funding.save()
     return funding
+
+
+@transaction.atomic
+def add_project_attachment(
+    *, project, user, uploaded_file, funding=None, entry=None
+):
+    project = Project.objects.select_for_update().get(pk=project.pk)
+    if project.user_id != user.pk:
+        raise ValidationError("Only the project owner can upload attachments.")
+    if bool(funding) == bool(entry):
+        raise ValidationError("Choose exactly one project transaction.")
+    target = funding or entry
+    if target.project_id != project.pk:
+        raise ValidationError("The transaction belongs to another project.")
+    original_name = safe_attachment_name(uploaded_file.name)
+    data = uploaded_file.read()
+    if not data:
+        raise ValidationError("The attachment is empty.")
+    max_bytes = getattr(settings, "CHAT_ATTACHMENT_MAX_BYTES", 10 * 1024 * 1024)
+    if len(data) > max_bytes:
+        raise ValidationError("The project attachment exceeds the maximum file size.")
+    return ProjectTransactionAttachment.objects.create(
+        project=project,
+        funding=funding,
+        entry=entry,
+        uploaded_by=user,
+        original_name=original_name,
+        mime_type=attachment_content_type(original_name),
+        file_size=len(data),
+        file_data=compress_attachment_data(data),
+    )
+
+
+@transaction.atomic
+def add_project_member(*, project, contact, owner):
+    if project.user_id != owner.pk:
+        raise ValidationError("Only the project owner can add members.")
+    contact = Contact.objects.select_for_update().get(pk=contact.pk)
+    if contact.status != Contact.ACCEPTED or owner.pk not in (
+        contact.user_a_id,
+        contact.user_b_id,
+    ):
+        raise ValidationError("Choose an accepted contact.")
+    member_user = contact.other_user(owner)
+    membership = ProjectMembership.objects.filter(
+        project=project,
+        user=member_user,
+    ).first()
+    if membership is None:
+        membership = ProjectMembership.objects.create(
+            project=project,
+            user=member_user,
+            granted_by=owner,
+        )
+    elif membership.revoked_at:
+        membership.revoked_at = None
+        membership.granted_by = owner
+        membership.save(update_fields=("revoked_at", "granted_by"))
+    ProjectConversation.objects.get_or_create(project=project)
+    return membership
+
+
+@transaction.atomic
+def revoke_project_member(*, project, membership, owner):
+    if project.user_id != owner.pk:
+        raise ValidationError("Only the project owner can revoke members.")
+    membership = ProjectMembership.objects.select_for_update().get(
+        pk=membership.pk,
+        project=project,
+    )
+    if membership.revoked_at is None:
+        membership.revoked_at = timezone.now()
+        membership.save(update_fields=("revoked_at",))
+    return membership
+
+
+@transaction.atomic
+def send_project_message(*, conversation, sender, body, client_id):
+    conversation = ProjectConversation.objects.select_for_update().select_related(
+        "project"
+    ).get(pk=conversation.pk)
+    if not can_access_project(conversation.project, sender):
+        raise ValidationError("This project chat is not available.")
+    client_id = str(client_id).strip()
+    existing = ProjectMessage.objects.filter(
+        sender=sender,
+        client_id=client_id,
+    ).first()
+    if existing:
+        if existing.conversation_id != conversation.pk:
+            raise ValidationError("This message ID has already been used.")
+        return existing, False
+    message = ProjectMessage.objects.create(
+        conversation=conversation,
+        sender=sender,
+        body=body,
+        client_id=client_id,
+    )
+    conversation.last_message_at = message.created_at
+    conversation.save(update_fields=("last_message_at",))
+    return message, True
+
+
+@transaction.atomic
+def create_project_request(
+    *, conversation, sender, request_type, client_id, target=None,
+    amount=None, narration="", source_account=None, destination_account=None,
+    uploaded_file=None
+):
+    conversation = ProjectConversation.objects.select_for_update().select_related(
+        "project"
+    ).get(pk=conversation.pk)
+    if not can_access_project(conversation.project, sender):
+        raise ValidationError("This project chat is not available.")
+    if sender.pk == conversation.project.user_id:
+        raise ValidationError("Use the project forms for owner-created records.")
+    if not ProjectMembership.objects.filter(
+        project=conversation.project,
+        user=sender,
+        role=ProjectMembership.CONTRIBUTOR,
+        revoked_at__isnull=True,
+    ).exists():
+        raise ValidationError("Contributor access is required.")
+    label = dict(ProjectRequest.TYPES)[request_type]
+    message, created = send_project_message(
+        conversation=conversation,
+        sender=sender,
+        body=f"{label}: {narration or getattr(target, 'narration', '')}".strip(),
+        client_id=client_id,
+    )
+    if not created:
+        return message.project_request
+    chat_attachment = None
+    if uploaded_file:
+        name = safe_attachment_name(uploaded_file.name)
+        data = uploaded_file.read()
+        if not data:
+            raise ValidationError("The attachment is empty.")
+        chat_attachment = ProjectChatAttachment.objects.create(
+            conversation=conversation,
+            uploaded_by=sender,
+            original_name=name,
+            mime_type=attachment_content_type(name),
+            file_size=len(data),
+            file_data=compress_attachment_data(data),
+        )
+    return ProjectRequest.objects.create(
+        message=message,
+        request_type=request_type,
+        funding=target if isinstance(target, ProjectFunding) else None,
+        entry=target if isinstance(target, ProjectEntry) else None,
+        attachment=chat_attachment,
+        payload={
+            "amount": str(amount) if amount is not None else "",
+            "narration": str(narration or "").strip(),
+            "source_account_id": source_account.pk if source_account else None,
+            "destination_account_id": (
+                destination_account.pk if destination_account else None
+            ),
+        },
+    )
+
+
+@transaction.atomic
+def review_project_request(*, project_request, owner, accept, reason=""):
+    project_request = (
+        ProjectRequest.objects.select_for_update()
+        .select_related(
+            "message__conversation__project",
+            "attachment",
+            "funding",
+            "entry",
+        )
+        .get(pk=project_request.pk)
+    )
+    project = project_request.message.conversation.project
+    if project.user_id != owner.pk:
+        raise ValidationError("Only the project owner can review requests.")
+    if project_request.status != ProjectRequest.PENDING:
+        raise ValidationError("This request has already been reviewed.")
+    if not accept:
+        project_request.status = ProjectRequest.REJECTED
+    elif project_request.request_type == ProjectRequest.ATTACHMENT:
+        target = project_request.funding or project_request.entry
+        uploaded_file = SimpleUploadedFile(
+            project_request.attachment.original_name,
+            decompress_attachment_data(project_request.attachment.file_data),
+            content_type=project_request.attachment.mime_type,
+        )
+        add_project_attachment(
+            project=project,
+            user=owner,
+            uploaded_file=uploaded_file,
+            funding=project_request.funding,
+            entry=project_request.entry,
+        )
+        project_request.status = ProjectRequest.ACCEPTED
+    elif project_request.request_type == ProjectRequest.SUBTRANSACTION:
+        target = project_request.funding or project_request.entry
+        amount = Decimal(project_request.payload["amount"])
+        existing = (
+            target.breakdowns.aggregate(total=Sum("amount"))["total"]
+            or Decimal("0")
+        )
+        if existing + amount > target.amount:
+            raise ValidationError("The subtransaction exceeds the transaction amount.")
+        ProjectTransactionBreakdown.objects.create(
+            funding=project_request.funding,
+            entry=project_request.entry,
+            amount=amount,
+            description=project_request.payload["narration"],
+        )
+        project_request.status = ProjectRequest.ACCEPTED
+    else:
+        payload = project_request.payload
+        source_account = (
+            ProjectAccount.objects.get(pk=payload["source_account_id"])
+            if payload.get("source_account_id")
+            else None
+        )
+        destination_account = (
+            ProjectAccount.objects.get(pk=payload["destination_account_id"])
+            if payload.get("destination_account_id")
+            else None
+        )
+        create_project_entry(
+            project=project,
+            source_account=source_account,
+            destination_account=destination_account,
+            amount=payload["amount"],
+            narration=payload["narration"],
+        )
+        project_request.status = ProjectRequest.ACCEPTED
+    project_request.reviewed_by = owner
+    project_request.reviewed_at = timezone.now()
+    project_request.review_reason = str(reason or "").strip()[:500]
+    project_request.save(
+        update_fields=(
+            "status",
+            "reviewed_by",
+            "reviewed_at",
+            "review_reason",
+        )
+    )
+    return project_request
 
 
 @transaction.atomic

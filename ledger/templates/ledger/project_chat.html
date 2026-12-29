@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}{{ project.name }} chat | Pledger{% endblock %}
+{% block main_class %}messenger-page{% endblock %}
+{% block content %}
+<header class="chat-header">
+  <a class="chat-back" href="{% url 'project_detail' project.id %}" aria-label="Back to project">←</a>
+  <span class="conversation-avatar small">{{ project.code|first }}</span>
+  <div class="chat-identity"><h1>{{ project.name }}</h1><span class="muted">{{ members|length }} collaborator{{ members|length|pluralize }}</span></div>
+</header>
+<section class="chat-panel box">
+  <div class="chat-history">
+    {% for message in chat_messages %}
+      <article class="chat-message {% if message.sender_id == request.user.id %}outgoing{% else %}incoming{% endif %}" id="project-message-{{ message.id }}">
+        <div class="chat-bubble">
+          <span class="chat-sender">{{ message.sender.username }}</span>
+          {% if message.project_request %}
+            <div class="financial-request-card status-{{ message.project_request.status }}">
+              <span class="request-kicker">{{ message.project_request.get_request_type_display }}</span>
+              <strong>{{ message.project_request.payload.narration|default:message.body }}</strong>
+              {% if message.project_request.payload.amount %}<div class="request-facts"><span>Amount <b>{{ message.project_request.payload.amount }}</b></span></div>{% endif %}
+              {% if message.project_request.attachment %}<a href="{% url 'project_chat_attachment_download' project.id message.project_request.attachment.id %}" target="_blank" rel="noopener">{{ message.project_request.attachment.original_name }}</a>{% endif %}
+              <div class="request-state">
+                {% if message.project_request.status == 'pending' and project.user_id == request.user.id %}
+                  <form method="post" action="{% url 'project_request_review' message.project_request.id 'accept' %}">{% csrf_token %}<button type="submit">Accept</button></form>
+                  <form method="post" action="{% url 'project_request_review' message.project_request.id 'reject' %}">{% csrf_token %}<button class="secondary" type="submit">Reject</button></form>
+                {% else %}<span>{{ message.project_request.get_status_display }}</span>{% endif %}
+              </div>
+            </div>
+          {% else %}<p class="chat-message-body">{{ message.body|linebreaksbr }}</p>{% endif %}
+          <footer><time>{{ message.created_at|date:"M j, H:i" }}</time></footer>
+        </div>
+      </article>
+    {% empty %}<p class="chat-empty muted">No project messages yet.</p>{% endfor %}
+  </div>
+  {% if project.user_id != request.user.id %}
+  <details class="request-composer">
+    <summary>Propose project action</summary>
+    <form method="post" enctype="multipart/form-data">
+      {% csrf_token %}<input type="hidden" name="action" value="project_request">
+      {{ proposal_form.non_field_errors }}{{ proposal_form.as_p }}
+      <p class="helptext">For attachment/subtransaction requests, choose target type and transaction ID from project detail URLs.</p>
+      <button type="submit">Send proposal</button>
+    </form>
+  </details>
+  {% endif %}
+  <form method="post" class="chat-composer">
+    {% csrf_token %}{{ message_form.client_id }}
+    <div>{{ message_form.body }}{{ message_form.body.errors }}</div>
+    <button type="submit" aria-label="Send message"><span>Send</span><b>↑</b></button>
+  </form>
+</section>
+{% endblock %}

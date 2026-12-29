@@ -4,8 +4,9 @@
 <div class="page-heading">
   <div><h1>{{ project.name }}</h1><p class="muted">{{ project.description|default:"Project ledger" }}</p></div>
   <div class="actions">
-    {% if project.active %}<a class="button" href="{% url 'project_fund' project.id %}">Add project funding</a><a class="button secondary" href="{% url 'project_entry_create' project.id %}">Transfer from pool</a>{% endif %}
-    <a class="button secondary" href="{% url 'project_export' project.id %}">Export CSV</a>
+    {% if project.active and not is_shared_project %}<a class="button" href="{% url 'project_fund' project.id %}">Add project funding</a><a class="button secondary" href="{% url 'project_entry_create' project.id %}">Transfer from pool</a>{% endif %}
+    {% if not is_shared_project %}<a class="button secondary" href="{% url 'project_export' project.id %}">Export CSV</a>{% endif %}
+    <a class="button secondary" href="{% url 'project_chat' project.id %}">Project chat</a>
   </div>
 </div>
 <section class="summary-grid">
@@ -15,16 +16,16 @@
   <div class="box"><span>Project accounts</span><strong>{{ accounts|length }}</strong></div>
 </section>
 <section class="box">
-  <div class="page-heading"><h2>Dedicated accounts</h2>{% if project.active %}<a class="button secondary" href="{% url 'project_account_create' project.id %}">Add account</a>{% endif %}</div>
+  <div class="page-heading"><h2>Dedicated accounts</h2>{% if project.active and not is_shared_project %}<a class="button secondary" href="{% url 'project_account_create' project.id %}">Add account</a>{% endif %}</div>
   <div class="table-wrap"><table><thead><tr><th>Account</th><th>Category</th><th>Balance</th><th>Status</th><th>Actions</th></tr></thead><tbody>
-  {% for account in accounts %}<tr><td>{{ account.name }}</td><td>{{ account.get_category_display }}</td><td>{{ account.balance }}</td><td>{% if account.active %}Active{% else %}Archived{% endif %}</td><td>{% if account.active %}<form class="inline-form" method="post" action="{% url 'project_account_archive' project.id account.id %}">{% csrf_token %}<button class="link-button" type="submit">Archive</button></form>{% else %}-{% endif %}</td></tr>{% empty %}<tr><td colspan="5">No dedicated project accounts.</td></tr>{% endfor %}
+  {% for account in accounts %}<tr><td>{{ account.name }}</td><td>{{ account.get_category_display }}</td><td>{{ account.balance }}</td><td>{% if account.active %}Active{% else %}Archived{% endif %}</td><td>{% if account.active and not is_shared_project %}<form class="inline-form" method="post" action="{% url 'project_account_archive' project.id account.id %}">{% csrf_token %}<button class="link-button" type="submit">Archive</button></form>{% else %}-{% endif %}</td></tr>{% empty %}<tr><td colspan="5">No dedicated project accounts.</td></tr>{% endfor %}
   </tbody></table></div>
 </section>
 <section class="box">
   <h2>Project funding</h2>
   <p class="muted">Project funding is recorded only in this project ledger and does not change any main ledger account.</p>
   <div class="table-wrap"><table><thead><tr><th>Date</th><th>Amount</th><th>Narration</th></tr></thead><tbody>
-  {% for funding in fundings %}<tr><td>{{ funding.occurred_at|date:"Y-m-d H:i" }}</td><td>{{ funding.amount }}</td><td>{{ funding.narration }}</td></tr>{% empty %}<tr><td colspan="3">No project funding yet.</td></tr>{% endfor %}
+  {% for funding in fundings %}<tr><td>{{ funding.occurred_at|date:"Y-m-d H:i" }}</td><td>{{ funding.amount }}</td><td><a href="{% url 'project_funding_detail' project.id funding.id %}">{{ funding.narration }}</a></td></tr>{% empty %}<tr><td colspan="3">No project funding yet.</td></tr>{% endfor %}
   </tbody></table></div>
 </section>
 <section class="box">
@@ -32,15 +33,26 @@
   <div class="table-wrap"><table><thead><tr><th>Date</th><th>From</th><th>To</th><th>Amount</th><th>Narration</th><th>Actions</th></tr></thead><tbody>
   {% for entry in entries %}
     <tr>
-      <td>{{ entry.occurred_at|date:"Y-m-d H:i" }}</td><td>{% if entry.source_account %}{{ entry.source_account }}{% else %}Project pool{% endif %}</td><td>{% if entry.destination_account %}{{ entry.destination_account }}{% else %}Project pool{% endif %}</td><td>{{ entry.amount }}</td><td>{{ entry.narration }}{% if entry.reverses %}<span class="badge badge-muted">Reversal</span>{% endif %}</td>
-      <td>{% if project.active %}<div class="actions">{% if not entry.reversal_entries.exists %}<form class="inline-form" method="post" action="{% url 'project_entry_reverse' project.id entry.id %}">{% csrf_token %}<button class="link-button" type="submit">Reverse</button></form>{% else %}<span class="muted">Reversed</span>{% endif %}<form class="inline-form" method="post" action="{% url 'project_entry_delete' project.id entry.id %}">{% csrf_token %}<button class="link-button danger-link" type="submit">Delete</button></form></div>{% else %}-{% endif %}</td>
+      <td>{{ entry.occurred_at|date:"Y-m-d H:i" }}</td><td>{% if entry.source_account %}{{ entry.source_account }}{% else %}Project pool{% endif %}</td><td>{% if entry.destination_account %}{{ entry.destination_account }}{% else %}Project pool{% endif %}</td><td>{{ entry.amount }}</td><td><a href="{% url 'project_entry_detail' project.id entry.id %}">{{ entry.narration }}</a>{% if entry.reverses %}<span class="badge badge-muted">Reversal</span>{% endif %}</td>
+      <td>{% if project.active and not is_shared_project %}<div class="actions">{% if not entry.reversal_entries.exists %}<form class="inline-form" method="post" action="{% url 'project_entry_reverse' project.id entry.id %}">{% csrf_token %}<button class="link-button" type="submit">Reverse</button></form>{% else %}<span class="muted">Reversed</span>{% endif %}<form class="inline-form" method="post" action="{% url 'project_entry_delete' project.id entry.id %}">{% csrf_token %}<button class="link-button danger-link" type="submit">Delete</button></form></div>{% else %}-{% endif %}</td>
     </tr>
   {% empty %}<tr><td colspan="6">No internal project activity.</td></tr>{% endfor %}
   </tbody></table></div>
 </section>
-{% if project.active %}
+{% if membership_form %}
+<section class="box">
+  <h2>Project members</h2>
+  <form method="post" action="{% url 'project_member_add' project.id %}">{% csrf_token %}{{ membership_form.as_p }}<button type="submit">Add member</button></form>
+  <ul>
+    {% for membership in project_memberships %}
+      <li>{{ membership.user.username }} — {% if membership.revoked_at %}Revoked{% else %}{{ membership.get_role_display }}{% endif %}{% if not membership.revoked_at %}<form class="inline-form" method="post" action="{% url 'project_member_revoke' project.id membership.id %}">{% csrf_token %}<button class="link-button danger-link" type="submit">Revoke</button></form>{% endif %}</li>
+    {% empty %}<li class="muted">No members yet.</li>{% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% if project.active and not is_shared_project %}
 <form method="post" action="{% url 'project_archive' project.id %}">{% csrf_token %}<button class="danger" type="submit">Archive project</button></form>
-{% else %}
+{% elif not is_shared_project %}
 <div class="account-danger-zone">
   <div><h2>Delete archived project</h2><p class="muted">Permanently deletes this project, its funding, accounts, and internal activity.</p></div>
   <form method="post" action="{% url 'project_delete' project.id %}">{% csrf_token %}<button class="danger" type="submit" onclick="return confirm('Permanently delete this archived project and all of its project data?')">Delete project</button></form>

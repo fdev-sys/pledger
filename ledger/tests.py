@@ -54,6 +54,12 @@ from .models import (
     ProjectAccount,
     ProjectEntry,
     ProjectFunding,
+    ProjectTransactionAttachment,
+    ProjectTransactionBreakdown,
+    ProjectMembership,
+    ProjectConversation,
+    ProjectMessage,
+    ProjectRequest,
     Transaction,
     TransactionAttachment,
     TransactionBreakdown,
@@ -3084,6 +3090,167 @@ class ProjectLedgerTests(TestCase):
         self.assertEqual(self.project.available_balance, Decimal("100.00"))
         with self.assertRaises(ValidationError):
             reverse_project_entry(project=self.project, entry=entry)
+
+    def test_project_entry_has_detail_page_with_attachment_and_subtransaction(self):
+        fund_project(project=self.project, amount="100.00", narration="Funding")
+        entry = create_project_entry(
+            project=self.project,
+            source_account=None,
+            destination_account=self.vendor,
+            amount="40.00",
+            narration="Vendor allocation",
+        )
+        self.client.force_login(self.user)
+        url = reverse("project_entry_detail", args=(self.project.id, entry.id))
+
+        response = self.client.post(
+            url,
+            {
+                "action": "add_breakdown",
+                "description": "Materials",
+                "amount": "15.00",
+            },
+        )
+        self.assertRedirects(response, url)
+        self.assertEqual(
+            ProjectTransactionBreakdown.objects.get(entry=entry).amount,
+            Decimal("15.00"),
+        )
+
+        response = self.client.post(
+            url,
+            {
+                "action": "upload_attachment",
+                "attachment": SimpleUploadedFile(
+                    "project.pdf",
+                    b"%PDF project proof",
+                    content_type="application/pdf",
+                ),
+            },
+        )
+        self.assertRedirects(response, url)
+        attachment = ProjectTransactionAttachment.objects.get(entry=entry)
+        self.assertEqual(
+            decompress_attachment_data(attachment.file_data),
+            b"%PDF project proof",
+        )
+        detail = self.client.get(url)
+        self.assertContains(detail, "Materials")
+        self.assertContains(detail, "project.pdf")
+
+    def test_project_subtransaction_cannot_exceed_transaction(self):
+        fund_project(project=self.project, amount="100.00", narration="Funding")
+        entry = create_project_entry(
+            project=self.project,
+            source_account=None,
+            destination_account=self.vendor,
+            amount="40.00",
+            narration="Vendor allocation",
+        )
+        self.client.force_login(self.user)
+
+        response = self.client.post(
+            reverse("project_entry_detail", args=(self.project.id, entry.id)),
+            {
+                "action": "add_breakdown",
+                "description": "Too much",
+                "amount": "41.00",
+            },
+        )
+
+        self.assertContains(
+            response,
+            "cannot exceed the project transaction amount",
+        )
+        self.assertFalse(entry.breakdowns.exists())
+
+    def test_project_membership_chat_and_entry_proposal(self):
+        collaborator = get_user_model().objects.create_user(
+            "project-collaborator",
+            password="password",
+        )
+        user_a, user_b = Contact.user_pair(self.user, collaborator)
+        Contact.objects.create(
+            requester=self.user,
+            user_a=user_a,
+            user_b=user_b,
+            status=Contact.ACCEPTED,
+        )
+        membership = ProjectMembership.objects.create(
+            project=self.project,
+            user=collaborator,
+            granted_by=self.user,
+        )
+        conversation = ProjectConversation.objects.create(project=self.project)
+        fund_project(project=self.project, amount="100.00", narration="Funding")
+        self.client.force_login(collaborator)
+
+        list_page = self.client.get(reverse("project_list"))
+        self.assertContains(list_page, self.project.name)
+        project_page = self.client.get(
+            reverse("project_detail", args=(self.project.id,))
+        )
+        self.assertContains(project_page, "Project chat")
+        self.assertNotContains(
+            project_page,
+            reverse("project_fund", args=(self.project.id,)),
+        )
+
+        response = self.client.post(
+            reverse("project_chat", args=(self.project.id,)),
+            {
+                "action": "project_request",
+                "request_type": ProjectRequest.ENTRY,
+                "amount": "30.00",
+                "narration": "Allocate to vendor",
+                "destination_account": self.vendor.id,
+                "client_id": "project-entry-proposal",
+            },
+        )
+        self.assertRedirects(
+            response,
+            reverse("project_chat", args=(self.project.id,)) + "#project-message-1",
+            fetch_redirect_response=False,
+        )
+        request_record = ProjectRequest.objects.get()
+        self.assertEqual(request_record.status, ProjectRequest.PENDING)
+        self.assertFalse(
+            ProjectEntry.objects.filter(
+                project=self.project,
+                narration="Allocate to vendor",
+            ).exists()
+        )
+
+        self.client.force_login(self.user)
+        self.client.post(
+            reverse(
+                "project_request_review",
+                args=(request_record.id, "accept"),
+            )
+        )
+        request_record.refresh_from_db()
+        self.assertEqual(request_record.status, ProjectRequest.ACCEPTED)
+        self.assertTrue(
+            ProjectEntry.objects.filter(
+                project=self.project,
+                narration="Allocate to vendor",
+                amount=Decimal("30.00"),
+            ).exists()
+        )
+
+        self.client.post(
+            reverse(
+                "project_member_revoke",
+                args=(self.project.id, membership.id),
+            )
+        )
+        self.client.force_login(collaborator)
+        self.assertEqual(
+            self.client.get(
+                reverse("project_chat", args=(self.project.id,))
+            ).status_code,
+            404,
+        )
 
     def test_project_entry_delete_rolls_back_if_balance_would_be_negative(self):
         fund_project(project=self.project, amount=Decimal("100.00"), narration="Funding")
