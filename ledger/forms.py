@@ -118,18 +118,13 @@ class FinancialRequestForm(forms.Form):
     description = forms.CharField(
         required=False,
         max_length=500,
-        label="Description / narration",
+        label="Narration",
     )
     amount = forms.DecimalField(
         required=False,
         max_digits=18,
         decimal_places=2,
-        min_value=0.01,
-    )
-    details = forms.CharField(
-        required=False,
-        max_length=5000,
-        widget=forms.Textarea(attrs={"rows": 2}),
+        help_text="Use the same sign as the original transaction.",
     )
     attachment = forms.FileField(required=False)
     client_id = forms.CharField(max_length=64, widget=forms.HiddenInput)
@@ -155,6 +150,7 @@ class FinancialRequestForm(forms.Form):
         self.fields["account"].help_text = (
             "Choose an account shared between you and this contact."
         )
+        self.fields["amount"].widget.attrs["step"] = "0.01"
 
     def clean(self):
         cleaned = super().clean()
@@ -167,7 +163,9 @@ class FinancialRequestForm(forms.Form):
             elif account:
                 self.target_transaction = Transaction.objects.filter(
                     account=account,
-                    public_id__iexact=transaction_id,
+                ).filter(
+                    Q(public_id__iexact=transaction_id)
+                    | Q(transfer__public_id__iexact=transaction_id)
                 ).first()
                 if self.target_transaction is None:
                     self.add_error(
@@ -176,9 +174,48 @@ class FinancialRequestForm(forms.Form):
                     )
         if request_type == "subtransaction":
             if not cleaned.get("description"):
-                self.add_error("description", "Enter a description.")
-            if not cleaned.get("amount"):
+                self.add_error("description", "Enter a narration.")
+            amount = cleaned.get("amount")
+            if amount is None:
                 self.add_error("amount", "Enter an amount.")
+            elif amount == 0:
+                self.add_error("amount", "The amount cannot be zero.")
+            elif self.target_transaction is not None:
+                original_sign = (
+                    Decimal("1")
+                    if self.target_transaction.signed_amount > 0
+                    else Decimal("-1")
+                )
+                if (amount > 0) != (original_sign > 0):
+                    self.add_error(
+                        "amount",
+                        "Use the same sign as the original transaction.",
+                    )
+                elif abs(amount) > self.target_transaction.amount:
+                    self.add_error(
+                        "amount",
+                        "The subtransaction cannot exceed the transaction amount.",
+                    )
+                else:
+                    breakdown_entry = (
+                        self.target_transaction.transfer.transactions.filter(
+                            kind=Transaction.WITHDRAWAL
+                        ).first()
+                        if self.target_transaction.transfer_id
+                        else self.target_transaction
+                    )
+                    if breakdown_entry is not None:
+                        existing_total = (
+                            breakdown_entry.breakdowns.aggregate(
+                                total=Sum("amount")
+                            )["total"]
+                            or Decimal("0")
+                        )
+                        if existing_total + abs(amount) > breakdown_entry.amount:
+                            self.add_error(
+                                "amount",
+                                "The requested amount exceeds the unallocated transaction balance.",
+                            )
         if request_type == "attachment" and not cleaned.get("attachment"):
             self.add_error("attachment", "Choose a file to attach.")
         if request_type == "validation" and account and account.user_id != self.user.pk:

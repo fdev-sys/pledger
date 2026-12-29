@@ -64,6 +64,7 @@ from .models import (
 from .consumers import ConversationConsumer
 from .backups import create_account_backup, restore_account_backup
 from .context_processors import git_commit_label
+from .forms import FinancialRequestForm
 from .services import (
     add_attachment,
     create_project_entry,
@@ -80,6 +81,8 @@ from .services import (
     reverse_project_entry,
     safe_attachment_name,
     safe_response_content_type,
+    compress_attachment_data,
+    decompress_attachment_data,
     send_message,
     update_transaction,
 )
@@ -514,7 +517,7 @@ class FinancialRequestTests(TestCase):
             "account": self.account.id,
             "transaction_id": self.entry.public_id,
             "description": "Materials",
-            "amount": "35.00",
+            "amount": "-35.00",
             "kind": "",
             "details": "Purchased for the shared work.",
             "client_id": f"financial-{FinancialRequest.objects.count()}",
@@ -577,7 +580,30 @@ class FinancialRequestTests(TestCase):
         transaction_attachment = TransactionAttachment.objects.get()
         self.assertEqual(transaction_attachment.user, self.owner)
         self.assertEqual(transaction_attachment.original_name, "invoice.pdf")
-        self.assertEqual(bytes(transaction_attachment.file_data), b"invoice proof")
+        self.assertEqual(
+            decompress_attachment_data(transaction_attachment.file_data),
+            b"invoice proof",
+        )
+        self.assertTrue(
+            bytes(transaction_attachment.file_data).startswith(
+                b"PLEDGER-ZLIB1\0"
+            )
+        )
+
+    def test_attachment_storage_compression_is_lossless_for_all_file_types(self):
+        samples = (
+            b"%PDF-1.7\n" + (b"compressible pdf stream " * 100),
+            b"\x89PNG\r\n\x1a\n" + (b"image-payload" * 100),
+            bytes(range(256)) * 20,
+        )
+
+        for sample in samples:
+            with self.subTest(size=len(sample)):
+                stored = compress_attachment_data(sample)
+                self.assertTrue(stored.startswith(b"PLEDGER-ZLIB1\0"))
+                self.assertEqual(decompress_attachment_data(stored), sample)
+
+        self.assertEqual(decompress_attachment_data(b"legacy raw data"), b"legacy raw data")
 
     def test_owner_can_request_validation_and_collaborator_can_accept(self):
         self.client.force_login(self.owner)
@@ -778,6 +804,77 @@ class FinancialRequestTests(TestCase):
         )
         share.refresh_from_db()
         self.assertIsNotNone(share.revoked_at)
+
+    def test_subtransaction_request_requires_matching_transaction_sign(self):
+        form = FinancialRequestForm(
+            data={
+                "request_type": FinancialRequest.SUBTRANSACTION,
+                "account": self.account.id,
+                "transaction_id": self.entry.public_id,
+                "description": "Wrong sign",
+                "amount": "35.00",
+                "client_id": "wrong-sign",
+            },
+            user=self.contributor,
+            conversation=self.conversation,
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("same sign", str(form.errors["amount"]))
+
+    def test_subtransaction_request_rejects_amount_above_available_balance(self):
+        form = FinancialRequestForm(
+            data={
+                "request_type": FinancialRequest.SUBTRANSACTION,
+                "account": self.account.id,
+                "transaction_id": self.entry.public_id,
+                "description": "Too large",
+                "amount": "-101.00",
+                "client_id": "too-large",
+            },
+            user=self.contributor,
+            conversation=self.conversation,
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("exceed", str(form.errors["amount"]))
+
+    def test_transfer_id_resolves_on_shared_destination_account(self):
+        destination = Account.objects.create(
+            user=self.owner,
+            account_code="TRANSFER-DEST",
+            name="Transfer destination",
+        )
+        transfer = create_transfer(
+            user=self.owner,
+            source_account=self.account,
+            destination_account=destination,
+            amount="10.00",
+            narration="Transfer reference",
+        )
+        destination_share = AccountShare.objects.create(
+            account=destination,
+            user=self.contributor,
+            granted_by=self.owner,
+            role=AccountShare.CONTRIBUTOR,
+        )
+
+        form = FinancialRequestForm(
+            data={
+                "request_type": FinancialRequest.SUBTRANSACTION,
+                "account": destination.id,
+                "transaction_id": transfer.public_id,
+                "description": "Shared transfer portion",
+                "amount": "10.00",
+                "client_id": "transfer-request",
+            },
+            user=self.contributor,
+            conversation=self.conversation,
+        )
+
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.target_transaction.account, destination)
+        self.assertEqual(form.target_transaction.transfer, transfer)
 
     def test_shared_account_is_visible_and_read_only(self):
         response = self.client.get(reverse("account_list"))
@@ -3818,7 +3915,7 @@ class LegacyImportTests(TestCase):
         self.assertTrue(Transaction.objects.filter(public_id=transaction_id).exists())
         self.assertTrue(Transaction.objects.filter(transfer__public_id=transfer_id).exists())
         attachment = TransactionAttachment.objects.get(user=self.user)
-        self.assertEqual(bytes(attachment.file_data), b"proof")
+        self.assertEqual(decompress_attachment_data(attachment.file_data), b"proof")
 
 
 class AccountBackupTests(TestCase):

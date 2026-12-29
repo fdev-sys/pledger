@@ -26,7 +26,6 @@
                 {% if message.financial_request.payload.amount %}<span>Amount <b>{{ message.financial_request.payload.amount }}</b></span>{% endif %}
                 {% if message.financial_request.payload.kind %}<span>Kind <b>{{ message.financial_request.payload.kind }}</b></span>{% endif %}
               </div>
-              {% if message.financial_request.payload.details %}<p class="request-details">{{ message.financial_request.payload.details }}</p>{% endif %}
               {% if message.financial_request.attachment %}<a href="{% url 'chat_attachment_download' message.financial_request.attachment.id %}">{{ message.financial_request.attachment.original_name }}</a>{% endif %}
               <div class="request-state">
                 {% if message.financial_request.status == 'pending' %}
@@ -62,7 +61,13 @@
         {% csrf_token %}
         <input type="hidden" name="action" value="financial_request">
         {{ financial_request_form.non_field_errors }}
-        {{ financial_request_form.as_p }}
+        <p>{{ financial_request_form.request_type.label_tag }} {{ financial_request_form.request_type }}{{ financial_request_form.request_type.errors }}</p>
+        <p>{{ financial_request_form.account.label_tag }} {{ financial_request_form.account }}{{ financial_request_form.account.errors }}<span class="helptext">{{ financial_request_form.account.help_text }}</span></p>
+        <p>{{ financial_request_form.transaction_id.label_tag }} {{ financial_request_form.transaction_id }}{{ financial_request_form.transaction_id.errors }}</p>
+        <p class="financial-field financial-subtransaction">{{ financial_request_form.amount.label_tag }} {{ financial_request_form.amount }}{{ financial_request_form.amount.errors }}<span class="helptext">{{ financial_request_form.amount.help_text }}</span></p>
+        <p class="financial-field financial-subtransaction">{{ financial_request_form.description.label_tag }} {{ financial_request_form.description }}{{ financial_request_form.description.errors }}</p>
+        <p class="financial-field financial-attachment">{{ financial_request_form.attachment.label_tag }} {{ financial_request_form.attachment }}{{ financial_request_form.attachment.errors }}</p>
+        {{ financial_request_form.client_id }}
         <button type="submit">Send request</button>
       </form>
     </details>
@@ -83,6 +88,7 @@
     const composer = document.getElementById("chat-composer");
     const status = document.getElementById("chat-connection-status");
     const bodyInput = composer.querySelector("[name='body']");
+    const financialRequestType = document.getElementById("id_request_type");
     const currentUserId = {{ request.user.id }};
     const conversationId = {{ conversation.id }};
     const afterUrl = "{% url 'conversation_messages_after' conversation.id %}";
@@ -297,6 +303,14 @@
         composer.requestSubmit();
       }
     });
+    function updateFinancialFields() {
+      const type = financialRequestType?.value;
+      document.querySelectorAll(".financial-field").forEach(field => {
+        field.hidden = !field.classList.contains(`financial-${type}`);
+      });
+    }
+    financialRequestType?.addEventListener("change", updateFinancialFields);
+    updateFinancialFields();
 
     scrollToLatest();
     connect();

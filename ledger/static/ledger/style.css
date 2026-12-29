@@ -335,6 +335,7 @@ input[type="checkbox"] { width: 16px; min-height: 16px; height: 16px; accent-col
 .request-composer form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; margin-top: 10px; }
 .request-composer form p { grid-template-columns: 1fr; gap: 3px; margin: 0; }
 .request-composer form > .errorlist, .request-composer button { grid-column: 1 / -1; }
+.financial-field[hidden] { display: none; }
 .financial-request-card { display: grid; gap: 7px; min-width: 250px; max-width: 420px; }
 .request-kicker { color: var(--muted); font-size: 9px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; }
 .request-facts { display: flex; flex-wrap: wrap; gap: 4px 9px; color: var(--muted); font-size: 10px; }

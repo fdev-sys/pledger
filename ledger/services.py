@@ -2,6 +2,7 @@ import mimetypes
 import re
 import secrets
 import string
+import zlib
 from datetime import datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -45,6 +46,7 @@ ALLOWED_ATTACHMENT_EXTENSIONS = {
     ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".txt", ".csv", ".rtf",
     ".odt", ".ods", ".ppt", ".pptx",
 }
+ATTACHMENT_COMPRESSION_PREFIX = b"PLEDGER-ZLIB1\0"
 
 
 def ensure_user_setup(user):
@@ -346,7 +348,6 @@ def create_financial_request(
     target_transaction=None,
     description="",
     amount=None,
-    details="",
     uploaded_file=None,
 ):
     conversation = Conversation.objects.select_for_update().select_related(
@@ -421,13 +422,12 @@ def create_financial_request(
                 uploaded_file.content_type or mimetypes.guess_type(original_name)[0]
             ),
             file_size=len(data),
-            file_data=data,
+            file_data=compress_attachment_data(data),
         )
 
     payload = {
         "description": str(description or "").strip(),
-        "amount": str(amount) if amount is not None else "",
-        "details": str(details or "").strip(),
+        "amount": str(abs(amount)) if amount is not None else "",
     }
     return FinancialRequest.objects.create(
         message=message,
@@ -512,7 +512,7 @@ def review_financial_request(*, financial_request, owner, accept, reason=""):
         transaction_key = entry.transfer.public_id if entry.transfer_id else entry.public_id
         uploaded_file = SimpleUploadedFile(
             financial_request.attachment.original_name,
-            bytes(financial_request.attachment.file_data),
+            decompress_attachment_data(financial_request.attachment.file_data),
             content_type=financial_request.attachment.mime_type,
         )
         add_attachment(
@@ -536,7 +536,7 @@ def review_financial_request(*, financial_request, owner, accept, reason=""):
         current_total = breakdown_entry.breakdowns.aggregate(
             total=Coalesce(Sum("amount"), Decimal("0"))
         )["total"]
-        amount = Decimal(payload["amount"])
+        amount = abs(Decimal(payload["amount"]))
         if current_total + amount > breakdown_entry.amount:
             raise ValidationError("Subtransactions cannot exceed the transaction amount.")
         breakdown = TransactionBreakdown(
@@ -1202,6 +1202,20 @@ def safe_attachment_name(filename):
     return name
 
 
+def compress_attachment_data(data):
+    return ATTACHMENT_COMPRESSION_PREFIX + zlib.compress(bytes(data), level=9)
+
+
+def decompress_attachment_data(data):
+    stored = bytes(data)
+    if not stored.startswith(ATTACHMENT_COMPRESSION_PREFIX):
+        return stored
+    try:
+        return zlib.decompress(stored[len(ATTACHMENT_COMPRESSION_PREFIX):])
+    except zlib.error as error:
+        raise ValidationError("The stored attachment is corrupted.") from error
+
+
 def safe_response_content_type(value):
     value = "".join(character for character in str(value or "") if character.isprintable()).strip()
     if re.fullmatch(
@@ -1237,7 +1251,7 @@ def add_attachment(*, user, transaction_key, uploaded_file):
         stored_name=f"{secrets.token_hex(16)}{Path(original_name).suffix.lower()}",
         mime_type=mime_type or "application/octet-stream",
         file_size=len(data),
-        file_data=data,
+        file_data=compress_attachment_data(data),
     )
     entries = Transaction.objects.filter(
         user=user,

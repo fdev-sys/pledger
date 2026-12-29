@@ -16,7 +16,7 @@ from ...models import (
     Transfer,
     UserPreference,
 )
-from ...services import ensure_user_setup
+from ...services import compress_attachment_data, ensure_user_setup
 
 
 def parse_datetime(value):
@@ -197,7 +197,7 @@ class Command(BaseCommand):
                             stored_name=row["stored_name"],
                             mime_type=row["mime_type"],
                             file_size=row["file_size"],
-                            file_data=bytes(row["imported_data"]),
+                            file_data=compress_attachment_data(row["imported_data"]),
                         )
                         attachment_count += 1
 

@@ -91,6 +91,7 @@ from .services import (
     capture_financial_snapshot,
     create_transaction,
     create_transfer,
+    decompress_attachment_data,
     delete_project_entry,
     create_project_entry,
     ensure_user_setup,
@@ -362,7 +363,6 @@ def conversation_detail(request, conversation_id):
                     target_transaction=financial_request_form.target_transaction,
                     description=financial_request_form.cleaned_data["description"],
                     amount=financial_request_form.cleaned_data["amount"],
-                    details=financial_request_form.cleaned_data["details"],
                     uploaded_file=financial_request_form.cleaned_data["attachment"],
                     client_id=financial_request_form.cleaned_data["client_id"],
                 )
@@ -481,7 +481,7 @@ def chat_attachment_download(request, attachment_id):
         pk=attachment_id,
     )
     response = HttpResponse(
-        bytes(attachment.file_data),
+        decompress_attachment_data(attachment.file_data),
         content_type=safe_response_content_type(attachment.mime_type),
     )
     response["Content-Disposition"] = content_disposition_header(
@@ -2003,7 +2003,7 @@ def attachment_download(request, attachment_id):
     if not has_access:
         raise Http404
     response = HttpResponse(
-        bytes(attachment.file_data),
+        decompress_attachment_data(attachment.file_data),
         content_type=safe_response_content_type(attachment.mime_type),
     )
     response["Content-Disposition"] = content_disposition_header(
