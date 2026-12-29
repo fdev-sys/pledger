@@ -779,6 +779,53 @@ class FinancialRequestTests(TestCase):
         share.refresh_from_db()
         self.assertIsNotNone(share.revoked_at)
 
+    def test_shared_account_is_visible_and_read_only(self):
+        response = self.client.get(reverse("account_list"))
+        self.assertContains(response, "Shared with you")
+        self.assertContains(response, self.account.name)
+
+        detail = self.client.get(reverse("account_detail", args=(self.account.id,)))
+        self.assertContains(detail, f"Shared by {self.owner.username}")
+        self.assertNotContains(
+            detail,
+            reverse("account_edit", args=(self.account.id,)),
+        )
+        self.assertNotContains(
+            detail,
+            reverse("account_export", args=(self.account.id,)),
+        )
+
+        transaction_detail = self.client.get(
+            reverse("transaction_detail", args=(self.entry.id,))
+        )
+        self.assertContains(transaction_detail, self.entry.public_id)
+        self.assertNotContains(
+            transaction_detail,
+            reverse("transaction_edit", args=(self.entry.id,)),
+        )
+        self.assertEqual(
+            self.client.post(
+                reverse("transaction_detail", args=(self.entry.id,)),
+                {"action": "add_breakdown", "description": "No", "amount": "1"},
+            ).status_code,
+            404,
+        )
+
+    def test_revoked_shared_account_disappears(self):
+        self.share.revoked_at = timezone.now()
+        self.share.save(update_fields=("revoked_at",))
+
+        self.assertEqual(
+            self.client.get(
+                reverse("account_detail", args=(self.account.id,))
+            ).status_code,
+            404,
+        )
+        self.assertNotContains(
+            self.client.get(reverse("account_list")),
+            self.account.name,
+        )
+
 
 class LedgerServiceTests(TestCase):
     def setUp(self):

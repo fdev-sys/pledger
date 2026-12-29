@@ -4,7 +4,7 @@
 <div class="page-heading">
   <h1>Transaction {% if entry.transfer %}{{ entry.transfer.public_id }}{% else %}{{ entry.public_id }}{% endif %}</h1>
   <div class="actions">
-    {% if can_modify_transaction and not entry.closing_boundary and not project_funding %}<a class="button secondary" href="{% url 'transaction_edit' entry.id %}">Edit</a>{% endif %}
+    {% if not is_shared_transaction and can_modify_transaction and not entry.closing_boundary and not project_funding %}<a class="button secondary" href="{% url 'transaction_edit' entry.id %}">Edit</a>{% endif %}
     <a href="{% url 'transaction_list' %}">Back to transactions</a>
   </div>
 </div>
@@ -47,7 +47,7 @@
   {% else %}
   <p>No subtransactions recorded.</p>
   {% endif %}
-  {% if can_add_breakdowns and breakdown_remaining > 0 %}
+  {% if not is_shared_transaction and can_add_breakdowns and breakdown_remaining > 0 %}
     <form method="post" class="subtransaction-form">
       {% csrf_token %}
       <input type="hidden" name="action" value="add_breakdown">
@@ -60,13 +60,13 @@
 </section>
 <section class="box">
   <h2>Attachments</h2>
-  <form method="post" enctype="multipart/form-data">{% csrf_token %}<input type="hidden" name="action" value="upload_attachment">{{ attachment_form.as_p }}<button type="submit">Upload</button></form>
+  {% if not is_shared_transaction %}<form method="post" enctype="multipart/form-data">{% csrf_token %}<input type="hidden" name="action" value="upload_attachment">{{ attachment_form.as_p }}<button type="submit">Upload</button></form>{% endif %}
   <ul class="attachment-list">
   {% for attachment in attachments %}<li>
     <a href="{% url 'attachment_download' attachment.id %}">{{ attachment.original_name }}</a> ({{ attachment.file_size }} bytes)
-    <form class="inline-form" method="post" action="{% url 'attachment_delete' attachment.id %}">{% csrf_token %}<button class="link-button" type="submit">Delete</button></form>
+    {% if not is_shared_transaction %}<form class="inline-form" method="post" action="{% url 'attachment_delete' attachment.id %}">{% csrf_token %}<button class="link-button" type="submit">Delete</button></form>{% endif %}
   </li>{% empty %}<li>No attachments.</li>{% endfor %}
   </ul>
 </section>
-{% if can_modify_transaction and not entry.closing_boundary %}<form method="post" action="{% url 'transaction_delete' entry.id %}">{% csrf_token %}<button class="danger" type="submit">Delete {% if entry.transfer %}transfer{% else %}transaction{% endif %}</button></form>{% endif %}
+{% if not is_shared_transaction and can_modify_transaction and not entry.closing_boundary %}<form method="post" action="{% url 'transaction_delete' entry.id %}">{% csrf_token %}<button class="danger" type="submit">Delete {% if entry.transfer %}transfer{% else %}transaction{% endif %}</button></form>{% endif %}
 {% endblock %}

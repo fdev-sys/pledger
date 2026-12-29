@@ -1050,16 +1050,30 @@ def account_list(request):
     preference = ensure_user_setup(request.user)
     status = request.GET.get("status", "active")
     accounts = Account.objects.filter(user=request.user).select_related("owner", "group")
+    shared_accounts = Account.objects.filter(
+        collaborator_shares__user=request.user,
+        collaborator_shares__revoked_at__isnull=True,
+    ).select_related("owner", "group", "user").distinct()
     if status == "archived":
         accounts = accounts.filter(active=False, closed_at__isnull=True)
     elif status == "closed":
         accounts = accounts.filter(closed_at__isnull=False)
+        shared_accounts = shared_accounts.filter(closed_at__isnull=False)
     elif status != "all":
         status = "active"
         accounts = accounts.filter(active=True, closed_at__isnull=True)
+        shared_accounts = shared_accounts.filter(active=True, closed_at__isnull=True)
+    if status == "archived":
+        shared_accounts = shared_accounts.filter(active=False, closed_at__isnull=True)
     search = request.GET.get("search", "").strip()
     if search:
         accounts = accounts.filter(
+            models.Q(account_code__icontains=search)
+            | models.Q(name__icontains=search)
+            | models.Q(owner__name__icontains=search)
+            | models.Q(group__name__icontains=search)
+        )
+        shared_accounts = shared_accounts.filter(
             models.Q(account_code__icontains=search)
             | models.Q(name__icontains=search)
             | models.Q(owner__name__icontains=search)
@@ -1080,6 +1094,7 @@ def account_list(request):
         "ledger/account_list.html",
         {
             "accounts": accounts,
+            "shared_accounts": shared_accounts.order_by("user__username", "account_code"),
             "search": search,
             "active_status": status,
             "preference": preference,
@@ -1120,10 +1135,22 @@ def account_ledger_rows(account):
 
 @login_required
 def account_detail(request, account_id):
-    account = get_object_or_404(Account, id=account_id, user=request.user)
+    account = get_object_or_404(
+        Account.objects.filter(
+            models.Q(user=request.user)
+            | models.Q(
+                collaborator_shares__user=request.user,
+                collaborator_shares__revoked_at__isnull=True,
+            )
+        ).distinct(),
+        id=account_id,
+    )
     deposits, withdrawals = account_ledger_rows(account)
     return render(request, "ledger/account_detail.html", {
-        "account": account, "deposits": deposits, "withdrawals": withdrawals,
+        "account": account,
+        "deposits": deposits,
+        "withdrawals": withdrawals,
+        "is_shared_account": account.user_id != request.user.id,
     })
 
 
@@ -1781,13 +1808,26 @@ def transaction_edit(request, entry_id):
 def transaction_detail(request, entry_id):
     preference = ensure_user_setup(request.user)
     entry = get_object_or_404(
-        Transaction.objects.select_related("account", "account__owner", "account__group", "transfer"),
+        Transaction.objects.select_related(
+            "account",
+            "account__owner",
+            "account__group",
+            "transfer",
+        ).filter(
+            models.Q(user=request.user)
+            | models.Q(
+                account__collaborator_shares__user=request.user,
+                account__collaborator_shares__revoked_at__isnull=True,
+            )
+        ).distinct(),
         id=entry_id,
-        user=request.user,
     )
+    is_shared_transaction = entry.user_id != request.user.id
+    if is_shared_transaction and request.method != "GET":
+        raise Http404
     key = entry.transfer.public_id if entry.transfer_id else entry.public_id
     project_funding = ProjectFunding.objects.filter(source_transaction=entry).select_related("project").first()
-    attachments = TransactionAttachment.objects.filter(user=request.user, transaction_key=key)
+    attachments = TransactionAttachment.objects.filter(user=entry.user, transaction_key=key)
     attachment_form = AttachmentForm(
         request.POST if request.POST.get("action") == "upload_attachment" else None,
         request.FILES if request.POST.get("action") == "upload_attachment" else None,
@@ -1801,6 +1841,8 @@ def transaction_detail(request, entry_id):
     )
     breakdown_remaining = entry.amount - breakdown_total
     can_add_breakdowns = (
+        not is_shared_transaction
+        and
         breakdown_entry is not None
         and _transaction_accounts_accept(entry)
         and not entry.closing_boundary
@@ -1859,6 +1901,7 @@ def transaction_detail(request, entry_id):
             "breakdown_form": breakdown_form,
             "can_add_breakdowns": can_add_breakdowns,
             "can_modify_transaction": _transaction_accounts_accept(entry),
+            "is_shared_transaction": is_shared_transaction,
             "preference": preference,
         },
     )
@@ -1948,9 +1991,17 @@ def transaction_delete(request, entry_id):
 
 @login_required
 def attachment_download(request, attachment_id):
-    attachment = get_object_or_404(
-        TransactionAttachment, id=attachment_id, user=request.user
+    attachment = get_object_or_404(TransactionAttachment, id=attachment_id)
+    matching_entries = Transaction.objects.filter(user=attachment.user).filter(
+        models.Q(public_id=attachment.transaction_key)
+        | models.Q(transfer__public_id=attachment.transaction_key)
     )
+    has_access = attachment.user_id == request.user.id or matching_entries.filter(
+        account__collaborator_shares__user=request.user,
+        account__collaborator_shares__revoked_at__isnull=True,
+    ).exists()
+    if not has_access:
+        raise Http404
     response = HttpResponse(
         bytes(attachment.file_data),
         content_type=safe_response_content_type(attachment.mime_type),
@@ -1958,6 +2009,7 @@ def attachment_download(request, attachment_id):
     response["Content-Disposition"] = content_disposition_header(
         "attachment", attachment.original_name
     )
+    response["Cache-Control"] = "private, no-store"
     return response
 
 

@@ -41,4 +41,27 @@
     </table>
   </div>
 </section>
+{% if shared_accounts %}
+<section class="box">
+  <h2>Shared with you</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Owner</th><th>Code</th><th>Name</th><th>Type</th><th>Balance</th><th>Status</th><th>Access</th></tr></thead>
+      <tbody>
+      {% for account in shared_accounts %}
+        <tr class="account-type-{{ account.account_type|lower }}">
+          <td>{{ account.user.username }}</td>
+          <td><a class="account-link" href="{% url 'account_detail' account.id %}">{{ account.account_code }}</a></td>
+          <td><a class="account-link" href="{% url 'account_detail' account.id %}">{{ account.name }}</a></td>
+          <td>{{ account.account_type }}</td>
+          <td>{{ account.current_balance }}</td>
+          <td>{{ account.lifecycle_status }}</td>
+          <td><span class="muted">Read-only</span></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
 {% endblock %}
