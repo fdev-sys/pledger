@@ -5,6 +5,7 @@ import hashlib
 import hmac
 from itertools import zip_longest
 import secrets
+import uuid
 
 from django.contrib import messages
 from django.contrib.auth import login
@@ -15,7 +16,7 @@ from django.urls import reverse, reverse_lazy
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.db.models import Sum
-from django.http import Http404, HttpResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils.cache import patch_cache_control
 from django.utils.http import content_disposition_header
@@ -31,6 +32,8 @@ from .forms import (
     AccountViewGrantForm,
     ApiKeyForm,
     AttachmentForm,
+    ContactRequestForm,
+    MessageForm,
     FinancialSnapshotForm,
     FinancialSnapshotJustificationForm,
     FinancialSnapshotTemplateForm,
@@ -59,6 +62,8 @@ from .models import (
     AccountGroup,
     AccountOwner,
     AccountViewGrant,
+    Contact,
+    Conversation,
     FinancialSnapshot,
     FinancialSnapshotJustification,
     FinancialSnapshotTemplate,
@@ -97,6 +102,15 @@ from .services import (
     update_transaction,
     update_local_transfer,
     close_account,
+    block_contact,
+    cancel_contact_request,
+    remove_contact,
+    request_contact,
+    respond_to_contact,
+    get_or_create_conversation,
+    mark_conversation_read,
+    send_message,
+    serialize_message,
 )
 from .year_end import reschedule_year_ends
 
@@ -126,6 +140,269 @@ def dashboard(request):
             "recent": recent,
             "preference": preference,
         },
+    )
+
+
+@login_required
+def contact_list(request):
+    form = ContactRequestForm(request.POST or None, user=request.user)
+    if request.method == "POST":
+        if form.is_valid():
+            try:
+                request_contact(user=request.user, recipient=form.recipient)
+            except ValidationError as error:
+                form.add_error("username", error)
+            else:
+                messages.success(
+                    request,
+                    f"Contact request sent to {form.recipient.username}.",
+                )
+                return redirect("contact_list")
+
+    contacts = Contact.objects.filter(
+        models.Q(user_a=request.user) | models.Q(user_b=request.user)
+    ).select_related("requester", "user_a", "user_b", "blocked_by")
+    accepted = []
+    incoming = []
+    outgoing = []
+    blocked = []
+    for contact in contacts:
+        if contact.status == Contact.ACCEPTED:
+            accepted.append(contact)
+        elif contact.status == Contact.PENDING:
+            if contact.requester_id == request.user.pk:
+                outgoing.append(contact)
+            else:
+                incoming.append(contact)
+        elif contact.status == Contact.BLOCKED:
+            blocked.append(contact)
+    return render(
+        request,
+        "ledger/contact_list.html",
+        {
+            "form": form,
+            "accepted_contacts": accepted,
+            "incoming_requests": incoming,
+            "outgoing_requests": outgoing,
+            "blocked_contacts": blocked,
+        },
+    )
+
+
+@login_required
+@require_POST
+def contact_respond(request, contact_id, action):
+    if action not in ("accept", "reject"):
+        raise Http404
+    contact = get_object_or_404(
+        Contact.objects.filter(
+            models.Q(user_a=request.user) | models.Q(user_b=request.user)
+        ),
+        pk=contact_id,
+    )
+    try:
+        respond_to_contact(contact=contact, user=request.user, accept=action == "accept")
+    except ValidationError as error:
+        messages.error(request, "; ".join(error.messages))
+    else:
+        messages.success(
+            request,
+            "Contact request accepted."
+            if action == "accept"
+            else "Contact request rejected.",
+        )
+    return redirect("contact_list")
+
+
+@login_required
+@require_POST
+def contact_remove(request, contact_id):
+    contact = get_object_or_404(
+        Contact.objects.filter(
+            models.Q(user_a=request.user) | models.Q(user_b=request.user)
+        ),
+        pk=contact_id,
+    )
+    try:
+        remove_contact(contact=contact, user=request.user)
+    except ValidationError as error:
+        messages.error(request, "; ".join(error.messages))
+    else:
+        messages.success(request, "Contact removed.")
+    return redirect("contact_list")
+
+
+@login_required
+@require_POST
+def contact_cancel(request, contact_id):
+    contact = get_object_or_404(
+        Contact.objects.filter(requester=request.user),
+        pk=contact_id,
+    )
+    try:
+        cancel_contact_request(contact=contact, user=request.user)
+    except ValidationError as error:
+        messages.error(request, "; ".join(error.messages))
+    else:
+        messages.success(request, "Contact request cancelled.")
+    return redirect("contact_list")
+
+
+@login_required
+@require_POST
+def contact_block(request, contact_id):
+    contact = get_object_or_404(
+        Contact.objects.filter(
+            models.Q(user_a=request.user) | models.Q(user_b=request.user)
+        ),
+        pk=contact_id,
+    )
+    try:
+        block_contact(contact=contact, user=request.user)
+    except ValidationError as error:
+        messages.error(request, "; ".join(error.messages))
+    else:
+        messages.success(request, "Contact blocked.")
+    return redirect("contact_list")
+
+
+@login_required
+def conversation_list(request):
+    conversations = (
+        Conversation.objects.filter(
+            models.Q(contact__user_a=request.user)
+            | models.Q(contact__user_b=request.user),
+            contact__status=Contact.ACCEPTED,
+        )
+        .select_related("contact__user_a", "contact__user_b")
+        .order_by("-last_message_at", "-id")
+    )
+    rows = []
+    for conversation in conversations:
+        latest = conversation.messages.select_related("sender").last()
+        unread_count = conversation.messages.filter(read_at__isnull=True).exclude(
+            sender=request.user
+        ).count()
+        rows.append(
+            {
+                "conversation": conversation,
+                "other_user": conversation.other_user(request.user),
+                "latest": latest,
+                "unread_count": unread_count,
+            }
+        )
+    return render(
+        request,
+        "ledger/conversation_list.html",
+        {"conversation_rows": rows},
+    )
+
+
+@login_required
+def conversation_start(request, contact_id):
+    contact = get_object_or_404(
+        Contact.objects.filter(
+            models.Q(user_a=request.user) | models.Q(user_b=request.user)
+        ),
+        pk=contact_id,
+        status=Contact.ACCEPTED,
+    )
+    try:
+        conversation = get_or_create_conversation(contact=contact, user=request.user)
+    except ValidationError as error:
+        messages.error(request, error.messages[0])
+        return redirect("contact_list")
+    return redirect("conversation_detail", conversation_id=conversation.id)
+
+
+@login_required
+def conversation_detail(request, conversation_id):
+    conversation = get_object_or_404(
+        Conversation.objects.select_related("contact__user_a", "contact__user_b").filter(
+            models.Q(contact__user_a=request.user)
+            | models.Q(contact__user_b=request.user)
+        ),
+        pk=conversation_id,
+    )
+    if conversation.contact.status != Contact.ACCEPTED:
+        raise Http404
+
+    form = MessageForm(
+        request.POST or None,
+        initial={"client_id": uuid.uuid4().hex},
+    )
+    if request.method == "POST":
+        if form.is_valid():
+            try:
+                message, created = send_message(
+                    conversation=conversation,
+                    user=request.user,
+                    body=form.cleaned_data["body"],
+                    client_id=form.cleaned_data["client_id"],
+                )
+            except ValidationError as error:
+                form.add_error("body", error)
+            else:
+                if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+                    return JsonResponse(
+                        {
+                            "created": created,
+                            "message": serialize_message(message),
+                        },
+                        status=201 if created else 200,
+                    )
+                if not created:
+                    messages.info(request, "That message was already sent.")
+                return redirect(
+                    f"{reverse('conversation_detail', args=(conversation.id,))}"
+                    f"#message-{message.id}"
+                )
+        if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+            return JsonResponse({"errors": form.errors.get_json_data()}, status=400)
+
+    messages_qs = conversation.messages.select_related("sender").order_by(
+        "-created_at",
+        "-id",
+    )[:100]
+    history = list(reversed(messages_qs))
+    mark_conversation_read(conversation=conversation, user=request.user)
+    return render(
+        request,
+        "ledger/conversation_detail.html",
+        {
+            "conversation": conversation,
+            "other_user": conversation.other_user(request.user),
+            "chat_messages": history,
+            "form": form,
+        },
+    )
+
+
+@login_required
+def conversation_messages_after(request, conversation_id):
+    conversation = get_object_or_404(
+        Conversation.objects.select_related("contact").filter(
+            models.Q(contact__user_a=request.user)
+            | models.Q(contact__user_b=request.user),
+            contact__status=Contact.ACCEPTED,
+        ),
+        pk=conversation_id,
+    )
+    try:
+        after_id = int(request.GET.get("after", "0"))
+    except ValueError:
+        return JsonResponse({"error": "after must be an integer."}, status=400)
+    if after_id < 0:
+        return JsonResponse({"error": "after must be non-negative."}, status=400)
+    message_rows = (
+        conversation.messages.filter(pk__gt=after_id)
+        .order_by("id")[:100]
+    )
+    mark_conversation_read(conversation=conversation, user=request.user)
+    return JsonResponse(
+        {
+            "messages": [serialize_message(message) for message in message_rows],
+        }
     )
 
 

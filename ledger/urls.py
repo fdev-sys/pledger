@@ -6,6 +6,15 @@ from . import api
 
 urlpatterns = [
     path("", views.dashboard, name="dashboard"),
+    path("contacts/", views.contact_list, name="contact_list"),
+    path("contacts/<int:contact_id>/<str:action>/respond/", views.contact_respond, name="contact_respond"),
+    path("contacts/<int:contact_id>/remove/", views.contact_remove, name="contact_remove"),
+    path("contacts/<int:contact_id>/cancel/", views.contact_cancel, name="contact_cancel"),
+    path("contacts/<int:contact_id>/block/", views.contact_block, name="contact_block"),
+    path("messages/", views.conversation_list, name="conversation_list"),
+    path("messages/start/<int:contact_id>/", views.conversation_start, name="conversation_start"),
+    path("messages/<int:conversation_id>/", views.conversation_detail, name="conversation_detail"),
+    path("messages/<int:conversation_id>/after/", views.conversation_messages_after, name="conversation_messages_after"),
     path("projects/", views.project_list, name="project_list"),
     path("projects/create/", views.project_create, name="project_create"),
     path("projects/<int:project_id>/", views.project_detail, name="project_detail"),

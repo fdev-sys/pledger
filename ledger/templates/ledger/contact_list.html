@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+{% block title %}Contacts | Pledger{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <h1>Contacts</h1>
+</div>
+
+<section class="box contact-request-box">
+  <h2>Add a contact</h2>
+  <p class="muted">Contacts must accept your request before messages can flow.</p>
+  <form method="post" class="contact-request-form">
+    {% csrf_token %}
+    {{ form.username.label_tag }}
+    {{ form.username }}
+    {{ form.username.errors }}
+    <button type="submit">Send request</button>
+  </form>
+  <p class="helptext">{{ form.username.help_text }}</p>
+</section>
+
+{% if incoming_requests %}
+<section class="box">
+  <h2>Incoming requests</h2>
+  <div class="contact-list">
+    {% for contact in incoming_requests %}
+      <div class="contact-row">
+        <div>
+          <strong>{{ contact.requester.username }}</strong>
+          <span>Wants to connect</span>
+        </div>
+        <div class="actions">
+          <form method="post" action="{% url 'contact_respond' contact.id 'accept' %}">
+            {% csrf_token %}
+            <button type="submit">Accept</button>
+          </form>
+          <form method="post" action="{% url 'contact_respond' contact.id 'reject' %}">
+            {% csrf_token %}
+            <button type="submit" class="secondary">Reject</button>
+          </form>
+          <form method="post" action="{% url 'contact_block' contact.id %}">
+            {% csrf_token %}
+            <button type="submit" class="danger">Block</button>
+          </form>
+        </div>
+      </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+<section class="box">
+  <h2>Your contacts</h2>
+  <div class="contact-list">
+    {% for contact in accepted_contacts %}
+      {% if contact.user_a_id == request.user.id %}
+        <div class="contact-row">
+          <div><strong>{{ contact.user_b.username }}</strong><span>Connected</span></div>
+          <div class="actions">
+            <a class="button secondary" href="{% url 'conversation_start' contact.id %}">Message</a>
+            <form method="post" action="{% url 'contact_remove' contact.id %}">{% csrf_token %}<button type="submit" class="secondary">Remove</button></form>
+            <form method="post" action="{% url 'contact_block' contact.id %}">{% csrf_token %}<button type="submit" class="danger">Block</button></form>
+          </div>
+        </div>
+      {% else %}
+        <div class="contact-row">
+          <div><strong>{{ contact.user_a.username }}</strong><span>Connected</span></div>
+          <div class="actions">
+            <a class="button secondary" href="{% url 'conversation_start' contact.id %}">Message</a>
+            <form method="post" action="{% url 'contact_remove' contact.id %}">{% csrf_token %}<button type="submit" class="secondary">Remove</button></form>
+            <form method="post" action="{% url 'contact_block' contact.id %}">{% csrf_token %}<button type="submit" class="danger">Block</button></form>
+          </div>
+        </div>
+      {% endif %}
+    {% empty %}
+      <p class="muted">No accepted contacts yet.</p>
+    {% endfor %}
+  </div>
+</section>
+
+{% if outgoing_requests %}
+<section class="box">
+  <h2>Pending invitations</h2>
+  <div class="contact-list">
+    {% for contact in outgoing_requests %}
+      <div class="contact-row">
+        {% if contact.user_a_id == request.user.id %}
+          <div><strong>{{ contact.user_b.username }}</strong><span>Request sent</span></div>
+        {% else %}
+          <div><strong>{{ contact.user_a.username }}</strong><span>Request sent</span></div>
+        {% endif %}
+        <div class="actions">
+          <span class="status-pill">Pending</span>
+          <form method="post" action="{% url 'contact_cancel' contact.id %}">
+            {% csrf_token %}
+            <button type="submit" class="secondary">Cancel</button>
+          </form>
+        </div>
+      </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+{% if blocked_contacts %}
+<section class="box">
+  <h2>Blocked contacts</h2>
+  <div class="contact-list">
+    {% for contact in blocked_contacts %}
+      <div class="contact-row">
+        {% if contact.user_a_id == request.user.id %}
+          <div><strong>{{ contact.user_b.username }}</strong><span>{% if contact.blocked_by_id == request.user.id %}Blocked by you{% else %}This relationship is blocked{% endif %}</span></div>
+        {% else %}
+          <div><strong>{{ contact.user_a.username }}</strong><span>{% if contact.blocked_by_id == request.user.id %}Blocked by you{% else %}This relationship is blocked{% endif %}</span></div>
+        {% endif %}
+      </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+{% endblock %}

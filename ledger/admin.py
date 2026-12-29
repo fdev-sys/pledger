@@ -3,6 +3,9 @@ from django.contrib import admin
 from .models import (
     Account,
     AccountGroup,
+    Contact,
+    Conversation,
+    Message,
     FinancialSnapshot,
     FinancialSnapshotEntry,
     FinancialSnapshotJustification,
@@ -51,6 +54,9 @@ class TransactionAdmin(admin.ModelAdmin):
 
 admin.site.register(AccountOwner)
 admin.site.register(AccountGroup)
+admin.site.register(Contact)
+admin.site.register(Conversation)
+admin.site.register(Message)
 admin.site.register(Transfer)
 admin.site.register(TransactionAttachment)
 admin.site.register(UserApiKey)

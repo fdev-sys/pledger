@@ -10,11 +10,16 @@ https://docs.djangoproject.com/en/5.2/howto/deployment/asgi/
 import os
 import re
 
+from channels.routing import ProtocolTypeRouter, URLRouter
+from channels.auth import AuthMiddlewareStack
+from channels.security.websocket import AllowedHostsOriginValidator
 from django.core.asgi import get_asgi_application
 
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'pledger_site.settings')
 
 django_application = get_asgi_application()
+
+from ledger.routing import websocket_urlpatterns
 
 from .startup import run_startup_migrations
 
@@ -34,9 +39,19 @@ def sanitize_header_value(value):
     return cleaned.strip(b" \t")
 
 
+channel_application = ProtocolTypeRouter(
+    {
+        "http": django_application,
+        "websocket": AllowedHostsOriginValidator(
+            AuthMiddlewareStack(URLRouter(websocket_urlpatterns))
+        ),
+    }
+)
+
+
 async def application(scope, receive, send):
     if scope["type"] != "http":
-        await django_application(scope, receive, send)
+        await channel_application(scope, receive, send)
         return
 
     async def safe_send(message):
@@ -48,7 +63,7 @@ async def application(scope, receive, send):
             message = {**message, "headers": cleaned_headers}
         await send(message)
 
-    await django_application(scope, receive, safe_send)
+    await channel_application(scope, receive, safe_send)
 
 
 # Some Wasmer/Docker/Uvicorn configurations load "asgi:app" rather than

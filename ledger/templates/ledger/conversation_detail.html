@@ -1,0 +1,191 @@
+{% extends "base.html" %}
+{% block title %}{{ other_user.username }} | Messages{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <a class="back-link" href="{% url 'conversation_list' %}">Messages</a>
+    <h1>{{ other_user.username }}</h1>
+  </div>
+  <span class="muted" id="chat-connection-status">Connecting…</span>
+</div>
+<section class="chat-panel box">
+  <div class="chat-history" id="chat-history" aria-live="polite">
+    {% for message in chat_messages %}
+      <article class="chat-message {% if message.sender_id == request.user.id %}outgoing{% else %}incoming{% endif %}" id="message-{{ message.id }}">
+        <div class="chat-bubble">
+          <p>{{ message.body|linebreaksbr }}</p>
+          <footer>
+            <time datetime="{{ message.created_at|date:'c' }}">{{ message.created_at|date:"M j, H:i" }}</time>
+            {% if message.sender_id == request.user.id %}
+              <span class="chat-delivery">{% if message.read_at %}Read{% else %}Sent{% endif %}</span>
+            {% endif %}
+          </footer>
+        </div>
+      </article>
+    {% empty %}
+      <p class="chat-empty muted">No messages yet. Start the conversation below.</p>
+    {% endfor %}
+  </div>
+  <form method="post" class="chat-composer" id="chat-composer">
+    {% csrf_token %}
+    {{ form.client_id }}
+    <div>
+      {{ form.body }}
+      {{ form.body.errors }}
+    </div>
+    <button type="submit">Send</button>
+  </form>
+</section>
+<script>
+  (() => {
+    const history = document.getElementById("chat-history");
+    const composer = document.getElementById("chat-composer");
+    const status = document.getElementById("chat-connection-status");
+    const currentUserId = {{ request.user.id }};
+    const conversationId = {{ conversation.id }};
+    const afterUrl = "{% url 'conversation_messages_after' conversation.id %}";
+    const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${wsProtocol}//${window.location.host}/ws/messages/${conversationId}/`;
+    const renderedIds = new Set(
+      Array.from(history.querySelectorAll("[id^='message-']")).map(
+        element => Number(element.id.replace("message-", ""))
+      )
+    );
+    let socket;
+    let reconnectDelay = 1000;
+    let sending = false;
+    let lastPollAt = Date.now();
+
+    function scrollToLatest() {
+      history.scrollTop = history.scrollHeight;
+    }
+
+    function lastMessageId() {
+      return Math.max(0, ...renderedIds);
+    }
+
+    function appendMessage(message) {
+      if (renderedIds.has(message.id)) return;
+      renderedIds.add(message.id);
+      const outgoing = message.sender_id === currentUserId;
+      history.querySelector(".chat-empty")?.remove();
+      const article = document.createElement("article");
+      article.className = `chat-message ${outgoing ? "outgoing" : "incoming"}`;
+      article.id = `message-${message.id}`;
+      const bubble = document.createElement("div");
+      bubble.className = "chat-bubble";
+      const body = document.createElement("p");
+      body.textContent = message.body;
+      body.classList.add("chat-message-body");
+      const footer = document.createElement("footer");
+      const time = document.createElement("time");
+      time.dateTime = message.created_at;
+      time.textContent = new Date(message.created_at).toLocaleString([], {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit"
+      });
+      footer.appendChild(time);
+      if (outgoing) {
+        const delivery = document.createElement("span");
+        delivery.className = "chat-delivery";
+        delivery.textContent = message.read_at ? "Read" : "Sent";
+        footer.appendChild(delivery);
+      }
+      bubble.append(body, footer);
+      article.appendChild(bubble);
+      history.appendChild(article);
+      scrollToLatest();
+    }
+
+    async function catchUp() {
+      try {
+        const response = await fetch(`${afterUrl}?after=${lastMessageId()}`, {
+          headers: {"X-Requested-With": "XMLHttpRequest"}
+        });
+        if (!response.ok) return;
+        const data = await response.json();
+        data.messages.forEach(appendMessage);
+      } catch (error) {
+        status.textContent = "Reconnect delayed";
+      }
+    }
+
+    function connect() {
+      socket = new WebSocket(wsUrl);
+      socket.onopen = () => {
+        reconnectDelay = 1000;
+        status.textContent = "Live";
+        catchUp();
+      };
+      socket.onmessage = event => {
+        const data = JSON.parse(event.data);
+        if (data.type === "message.created") {
+          appendMessage(data.message);
+          if (data.message.sender_id !== currentUserId && socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({type: "mark_read"}));
+          }
+        } else if (data.type === "messages.read" && data.reader_id !== currentUserId) {
+          history.querySelectorAll(".outgoing .chat-delivery").forEach(element => {
+            element.textContent = "Read";
+          });
+        }
+      };
+      socket.onclose = () => {
+        status.textContent = "Polling";
+        catchUp();
+        window.setTimeout(() => {
+          reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+          connect();
+        }, reconnectDelay);
+      };
+      socket.onerror = () => socket.close();
+    }
+
+    composer.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (sending) return;
+      sending = true;
+      const submit = composer.querySelector("button[type='submit']");
+      submit.disabled = true;
+      try {
+        const response = await fetch(composer.action || window.location.href, {
+          method: "POST",
+          body: new FormData(composer),
+          headers: {"X-Requested-With": "XMLHttpRequest"}
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          const message = data.errors?.body?.[0]?.message || "Message could not be sent.";
+          window.alert(message);
+          return;
+        }
+        appendMessage(data.message);
+        const bodyInput = composer.querySelector("[name='body']");
+        bodyInput.value = "";
+        composer.querySelector("[name='client_id']").value = crypto.randomUUID().replaceAll("-", "");
+        bodyInput.focus();
+      } catch (error) {
+        window.alert("Message could not be sent. Check your connection and try again.");
+      } finally {
+        sending = false;
+        submit.disabled = false;
+      }
+    });
+
+    scrollToLatest();
+    connect();
+    window.setInterval(() => {
+      if (
+        !socket ||
+        socket.readyState !== WebSocket.OPEN ||
+        Date.now() - lastPollAt >= 10000
+      ) {
+        lastPollAt = Date.now();
+        catchUp();
+      }
+    }, 3000);
+  })();
+</script>
+{% endblock %}

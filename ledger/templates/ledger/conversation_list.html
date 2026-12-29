@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Messages | Pledger{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <h1>Messages</h1>
+  <a class="button secondary" href="{% url 'contact_list' %}">Manage contacts</a>
+</div>
+<section class="box conversation-list">
+  {% for row in conversation_rows %}
+    <a class="conversation-row" href="{% url 'conversation_detail' row.conversation.id %}">
+      <span class="conversation-avatar">{{ row.other_user.username|first|upper }}</span>
+      <span class="conversation-summary">
+        <strong>{{ row.other_user.username }}</strong>
+        <span>
+          {% if row.latest %}
+            {% if row.latest.sender_id == request.user.id %}You: {% endif %}{{ row.latest.body|truncatechars:80 }}
+          {% else %}
+            Start a conversation
+          {% endif %}
+        </span>
+      </span>
+      <span class="conversation-meta">
+        {% if row.latest %}<time datetime="{{ row.latest.created_at|date:'c' }}">{{ row.latest.created_at|timesince }} ago</time>{% endif %}
+        {% if row.unread_count %}<span class="unread-count">{{ row.unread_count }}</span>{% endif %}
+      </span>
+    </a>
+  {% empty %}
+    <p class="muted">Add and accept a contact to start messaging.</p>
+  {% endfor %}
+</section>
+{% endblock %}

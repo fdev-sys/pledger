@@ -213,6 +213,161 @@ class AccountViewGrant(models.Model):
         return f"View access for {self.account}"
 
 
+class Contact(models.Model):
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    REMOVED = "removed"
+    BLOCKED = "blocked"
+    STATUSES = (
+        (PENDING, "Pending"),
+        (ACCEPTED, "Accepted"),
+        (REJECTED, "Rejected"),
+        (REMOVED, "Removed"),
+        (BLOCKED, "Blocked"),
+    )
+
+    requester = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="contact_requests_sent",
+        on_delete=models.CASCADE,
+    )
+    user_a = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="contacts_as_user_a",
+        on_delete=models.CASCADE,
+    )
+    user_b = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="contacts_as_user_b",
+        on_delete=models.CASCADE,
+    )
+    status = models.CharField(max_length=12, choices=STATUSES, default=PENDING)
+    blocked_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="contacts_blocked",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    requested_at = models.DateTimeField(auto_now_add=True)
+    responded_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-updated_at", "-id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("user_a", "user_b"),
+                name="unique_contact_pair",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(user_a=models.F("user_b")),
+                name="prevent_contact_to_self",
+            ),
+        ]
+
+    @staticmethod
+    def user_pair(user, other):
+        if user.pk < other.pk:
+            return user, other
+        return other, user
+
+    def clean(self):
+        super().clean()
+        if self.user_a_id == self.user_b_id:
+            raise ValidationError("A user cannot add themselves as a contact.")
+        if self.requester_id not in (self.user_a_id, self.user_b_id):
+            raise ValidationError("The requester must be part of the contact.")
+        if self.blocked_by_id and self.blocked_by_id not in (
+            self.user_a_id,
+            self.user_b_id,
+        ):
+            raise ValidationError("Only a contact participant can block the contact.")
+        if self.user_a_id and self.user_b_id and self.user_a_id > self.user_b_id:
+            self.user_a_id, self.user_b_id = self.user_b_id, self.user_a_id
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+    def other_user(self, user):
+        return self.user_b if self.user_a_id == user.pk else self.user_a
+
+    def __str__(self):
+        return f"{self.user_a} - {self.user_b}: {self.get_status_display()}"
+
+
+class Conversation(models.Model):
+    contact = models.OneToOneField(
+        Contact,
+        related_name="conversation",
+        on_delete=models.CASCADE,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_message_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-last_message_at", "-id")
+
+    def participants(self):
+        return (self.contact.user_a, self.contact.user_b)
+
+    def other_user(self, user):
+        return self.contact.other_user(user)
+
+    def includes(self, user):
+        return user.pk in (self.contact.user_a_id, self.contact.user_b_id)
+
+    def can_message(self):
+        return self.contact.status == Contact.ACCEPTED
+
+    def __str__(self):
+        return f"Conversation: {self.contact.user_a} and {self.contact.user_b}"
+
+
+class Message(models.Model):
+    conversation = models.ForeignKey(
+        Conversation,
+        related_name="messages",
+        on_delete=models.CASCADE,
+    )
+    sender = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="sent_messages",
+        on_delete=models.CASCADE,
+    )
+    body = models.TextField()
+    client_id = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+    read_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("created_at", "id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("sender", "client_id"),
+                name="unique_message_client_id_per_sender",
+            )
+        ]
+
+    def clean(self):
+        super().clean()
+        self.body = str(self.body or "").strip()
+        if not self.body:
+            raise ValidationError("Message text is required.")
+        if self.conversation_id and self.sender_id:
+            if not self.conversation.includes(self.sender):
+                raise ValidationError("The sender must be a conversation participant.")
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.sender}: {self.body[:80]}"
+
+
 class Transfer(models.Model):
     LABEL_CHOICES = (
         ("general", "General"),

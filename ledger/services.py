@@ -6,6 +6,8 @@ from datetime import datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+from asgiref.sync import async_to_sync
+from channels.layers import get_channel_layer
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Q, Sum
@@ -14,6 +16,8 @@ from django.utils import timezone
 
 from .models import (
     Account,
+    Contact,
+    Conversation,
     FinancialSnapshot,
     FinancialSnapshotEntry,
     InvestmentBalanceAccount,
@@ -23,6 +27,7 @@ from .models import (
     ProjectAccount,
     ProjectEntry,
     ProjectFunding,
+    Message,
     Transaction,
     TransactionAttachment,
     Transfer,
@@ -48,6 +53,205 @@ def ensure_user_setup(user):
         },
     )
     return preference
+
+
+@transaction.atomic
+def request_contact(*, user, recipient):
+    if user.pk == recipient.pk:
+        raise ValidationError("You cannot add yourself as a contact.")
+    user_a, user_b = Contact.user_pair(user, recipient)
+    contact = (
+        Contact.objects.select_for_update()
+        .filter(user_a=user_a, user_b=user_b)
+        .first()
+    )
+    if contact is None:
+        return Contact.objects.create(
+            requester=user,
+            user_a=user_a,
+            user_b=user_b,
+            status=Contact.PENDING,
+        )
+    if contact.status == Contact.BLOCKED:
+        raise ValidationError("A contact request cannot be sent to this user.")
+    if contact.status == Contact.ACCEPTED:
+        raise ValidationError("This user is already in your contacts.")
+    if contact.status == Contact.PENDING:
+        raise ValidationError("A contact request is already pending.")
+    contact.requester = user
+    contact.status = Contact.PENDING
+    contact.blocked_by = None
+    contact.requested_at = timezone.now()
+    contact.responded_at = None
+    contact.save(update_fields=(
+        "requester",
+        "status",
+        "blocked_by",
+        "requested_at",
+        "responded_at",
+        "updated_at",
+    ))
+    return contact
+
+
+@transaction.atomic
+def respond_to_contact(*, contact, user, accept):
+    contact = Contact.objects.select_for_update().get(pk=contact.pk)
+    if contact.requester_id == user.pk:
+        raise ValidationError("You cannot respond to your own contact request.")
+    if user.pk not in (contact.user_a_id, contact.user_b_id):
+        raise ValidationError("This contact request is not available.")
+    if contact.status != Contact.PENDING:
+        raise ValidationError("This contact request is no longer pending.")
+    contact.status = Contact.ACCEPTED if accept else Contact.REJECTED
+    contact.responded_at = timezone.now()
+    contact.save(update_fields=("status", "responded_at", "updated_at"))
+    if accept:
+        Conversation.objects.get_or_create(contact=contact)
+    return contact
+
+
+@transaction.atomic
+def remove_contact(*, contact, user):
+    contact = Contact.objects.select_for_update().get(pk=contact.pk)
+    if user.pk not in (contact.user_a_id, contact.user_b_id):
+        raise ValidationError("This contact is not available.")
+    if contact.status != Contact.ACCEPTED:
+        raise ValidationError("Only accepted contacts can be removed.")
+    contact.status = Contact.REMOVED
+    contact.responded_at = timezone.now()
+    contact.save(update_fields=("status", "responded_at", "updated_at"))
+    return contact
+
+
+@transaction.atomic
+def cancel_contact_request(*, contact, user):
+    contact = Contact.objects.select_for_update().get(pk=contact.pk)
+    if contact.requester_id != user.pk or contact.status != Contact.PENDING:
+        raise ValidationError("Only your pending contact requests can be cancelled.")
+    contact.status = Contact.REMOVED
+    contact.responded_at = timezone.now()
+    contact.save(update_fields=("status", "responded_at", "updated_at"))
+    return contact
+
+
+@transaction.atomic
+def block_contact(*, contact, user):
+    contact = Contact.objects.select_for_update().get(pk=contact.pk)
+    if user.pk not in (contact.user_a_id, contact.user_b_id):
+        raise ValidationError("This contact is not available.")
+    if contact.status == Contact.BLOCKED:
+        raise ValidationError("This contact is already blocked.")
+    contact.status = Contact.BLOCKED
+    contact.blocked_by = user
+    contact.responded_at = timezone.now()
+    contact.save(update_fields=("status", "blocked_by", "responded_at", "updated_at"))
+    return contact
+
+
+@transaction.atomic
+def get_or_create_conversation(*, contact, user):
+    contact = (
+        Contact.objects.select_for_update()
+        .select_related("user_a", "user_b")
+        .get(pk=contact.pk)
+    )
+    if user.pk not in (contact.user_a_id, contact.user_b_id):
+        raise ValidationError("This conversation is not available.")
+    if contact.status != Contact.ACCEPTED:
+        raise ValidationError("Messages are available only to accepted contacts.")
+    conversation, _ = Conversation.objects.get_or_create(contact=contact)
+    return conversation
+
+
+def serialize_message(message):
+    return {
+        "id": message.pk,
+        "sender_id": message.sender_id,
+        "body": message.body,
+        "created_at": message.created_at.isoformat(),
+        "read_at": message.read_at.isoformat() if message.read_at else None,
+    }
+
+
+def broadcast_message_created(message):
+    channel_layer = get_channel_layer()
+    if channel_layer is None:
+        return
+    async_to_sync(channel_layer.group_send)(
+        f"conversation_{message.conversation_id}",
+        {
+            "type": "message.created",
+            "message": serialize_message(message),
+        },
+    )
+
+
+def broadcast_messages_read(conversation_id, reader_id):
+    channel_layer = get_channel_layer()
+    if channel_layer is None:
+        return
+    async_to_sync(channel_layer.group_send)(
+        f"conversation_{conversation_id}",
+        {
+            "type": "messages.read",
+            "reader_id": reader_id,
+        },
+    )
+
+
+@transaction.atomic
+def send_message(*, conversation, user, body, client_id):
+    conversation = (
+        Conversation.objects.select_for_update()
+        .select_related("contact")
+        .get(pk=conversation.pk)
+    )
+    if not conversation.includes(user):
+        raise ValidationError("This conversation is not available.")
+    if not conversation.can_message():
+        raise ValidationError("This contact relationship is no longer active.")
+
+    client_id = str(client_id).strip()
+    if not client_id:
+        raise ValidationError("The message client ID is required.")
+    existing = Message.objects.filter(
+        sender=user,
+        client_id=client_id,
+    ).first()
+    if existing is not None:
+        if existing.conversation_id != conversation.pk:
+            raise ValidationError("This message ID has already been used.")
+        return existing, False
+
+    message = Message(
+        conversation=conversation,
+        sender=user,
+        body=body,
+        client_id=client_id,
+    )
+    message.full_clean()
+    message.save()
+    conversation.last_message_at = message.created_at
+    conversation.save(update_fields=("last_message_at",))
+    transaction.on_commit(lambda: broadcast_message_created(message))
+    return message, True
+
+
+@transaction.atomic
+def mark_conversation_read(*, conversation, user):
+    if not conversation.includes(user):
+        raise ValidationError("This conversation is not available.")
+    now = timezone.now()
+    count = Message.objects.filter(
+        conversation=conversation,
+        read_at__isnull=True,
+    ).exclude(sender=user).update(read_at=now)
+    if count:
+        transaction.on_commit(
+            lambda: broadcast_messages_read(conversation.pk, user.pk)
+        )
+    return count
 
 
 def public_transaction_id(occurred_at):

@@ -6,6 +6,9 @@ import sqlite3
 import tempfile
 import zipfile
 import base64
+from channels.layers import get_channel_layer
+from channels.db import database_sync_to_async
+from channels.testing import WebsocketCommunicator
 from datetime import timedelta
 from contextlib import closing
 from datetime import datetime, timezone as datetime_timezone
@@ -19,6 +22,7 @@ from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.test import Client, TestCase
+from django.test import TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone
 
@@ -32,6 +36,8 @@ from .models import (
     AccountGroup,
     AccountOwner,
     AccountViewGrant,
+    Contact,
+    Conversation,
     FinancialSnapshot,
     FinancialSnapshotEntry,
     FinancialSnapshotJustification,
@@ -40,6 +46,7 @@ from .models import (
     InvestmentBalanceAccount,
     InvestmentBalanceAdjustment,
     InvestmentPayout,
+    Message,
     Project,
     ProjectAccount,
     ProjectEntry,
@@ -51,6 +58,7 @@ from .models import (
     UserApiKey,
     UserPreference,
 )
+from .consumers import ConversationConsumer
 from .backups import create_account_backup, restore_account_backup
 from .context_processors import git_commit_label
 from .services import (
@@ -69,9 +77,388 @@ from .services import (
     reverse_project_entry,
     safe_attachment_name,
     safe_response_content_type,
+    send_message,
 )
 from .year_end import process_due_year_ends
 from .api_keys import create_api_key
+
+
+class ContactTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(
+            "alice",
+            password="password",
+        )
+        self.other = get_user_model().objects.create_user(
+            "bob",
+            password="password",
+        )
+        self.client.force_login(self.user)
+
+    def test_contact_request_is_stored_with_canonical_user_pair(self):
+        response = self.client.post(
+            reverse("contact_list"),
+            {"username": self.other.username},
+        )
+
+        self.assertRedirects(response, reverse("contact_list"))
+        contact = Contact.objects.get()
+        self.assertLess(contact.user_a_id, contact.user_b_id)
+        self.assertEqual(contact.requester, self.user)
+        self.assertEqual(contact.status, Contact.PENDING)
+
+    def test_contact_request_requires_an_existing_other_user(self):
+        response = self.client.post(
+            reverse("contact_list"),
+            {"username": "missing-user"},
+        )
+        self.assertContains(response, "No Pledger user was found")
+
+        response = self.client.post(
+            reverse("contact_list"),
+            {"username": self.user.username},
+        )
+        self.assertContains(response, "cannot add yourself")
+        self.assertFalse(Contact.objects.exists())
+
+    def test_duplicate_pending_contact_request_is_rejected(self):
+        self.client.post(
+            reverse("contact_list"),
+            {"username": self.other.username},
+        )
+        response = self.client.post(
+            reverse("contact_list"),
+            {"username": self.other.username},
+        )
+
+        self.assertContains(response, "already pending")
+        self.assertEqual(Contact.objects.count(), 1)
+
+    def test_recipient_can_accept_contact_request(self):
+        self.client.post(
+            reverse("contact_list"),
+            {"username": self.other.username},
+        )
+        contact = Contact.objects.get()
+        self.client.force_login(self.other)
+
+        response = self.client.post(
+            reverse("contact_respond", args=(contact.id, "accept")),
+            follow=True,
+        )
+
+        self.assertRedirects(response, reverse("contact_list"))
+        self.assertContains(response, self.user.username)
+        contact.refresh_from_db()
+        self.assertEqual(contact.status, Contact.ACCEPTED)
+        self.assertIsNotNone(contact.responded_at)
+
+    def test_requester_cannot_accept_their_own_request(self):
+        self.client.post(
+            reverse("contact_list"),
+            {"username": self.other.username},
+        )
+        contact = Contact.objects.get()
+
+        self.client.post(
+            reverse("contact_respond", args=(contact.id, "accept")),
+            follow=True,
+        )
+
+        contact.refresh_from_db()
+        self.assertEqual(contact.status, Contact.PENDING)
+
+    def test_requester_can_cancel_pending_request(self):
+        self.client.post(
+            reverse("contact_list"),
+            {"username": self.other.username},
+        )
+        contact = Contact.objects.get()
+
+        response = self.client.post(
+            reverse("contact_cancel", args=(contact.id,)),
+            follow=True,
+        )
+
+        self.assertRedirects(response, reverse("contact_list"))
+        contact.refresh_from_db()
+        self.assertEqual(contact.status, Contact.REMOVED)
+
+    def test_removed_contact_can_request_again_but_blocked_contact_cannot(self):
+        self.client.post(
+            reverse("contact_list"),
+            {"username": self.other.username},
+        )
+        contact = Contact.objects.get()
+        self.client.force_login(self.other)
+        self.client.post(reverse("contact_respond", args=(contact.id, "accept")))
+        self.client.post(reverse("contact_remove", args=(contact.id,)))
+        self.client.post(
+            reverse("contact_list"),
+            {"username": self.user.username},
+        )
+        contact.refresh_from_db()
+        self.assertEqual(contact.status, Contact.PENDING)
+        self.assertEqual(contact.requester, self.other)
+
+        self.client.force_login(self.user)
+        self.client.post(reverse("contact_respond", args=(contact.id, "accept")))
+        self.client.post(reverse("contact_block", args=(contact.id,)))
+        self.client.post(reverse("contact_list"), {"username": self.other.username})
+        contact.refresh_from_db()
+        self.assertEqual(contact.status, Contact.BLOCKED)
+        self.assertEqual(contact.blocked_by, self.user)
+
+    def test_contact_detail_actions_require_participation(self):
+        stranger = get_user_model().objects.create_user(
+            "charlie",
+            password="password",
+        )
+        contact = Contact.objects.create(
+            requester=self.user,
+            user_a=self.user,
+            user_b=self.other,
+            status=Contact.PENDING,
+        )
+        self.client.force_login(stranger)
+
+        response = self.client.post(
+            reverse("contact_respond", args=(contact.id, "accept"))
+        )
+
+        self.assertEqual(response.status_code, 404)
+        contact.refresh_from_db()
+        self.assertEqual(contact.status, Contact.PENDING)
+
+
+class ConversationTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(
+            "alice-messages",
+            password="password",
+        )
+        self.other = get_user_model().objects.create_user(
+            "bob-messages",
+            password="password",
+        )
+        self.stranger = get_user_model().objects.create_user(
+            "charlie-messages",
+            password="password",
+        )
+        self.user_a, self.user_b = Contact.user_pair(self.user, self.other)
+        self.contact = Contact.objects.create(
+            requester=self.user,
+            user_a=self.user_a,
+            user_b=self.user_b,
+            status=Contact.ACCEPTED,
+        )
+        self.conversation = Conversation.objects.create(contact=self.contact)
+        self.client.force_login(self.user)
+
+    def test_participant_can_send_and_read_persisted_message(self):
+        response = self.client.post(
+            reverse("conversation_detail", args=(self.conversation.id,)),
+            {"body": "Could you review this transaction?", "client_id": "client-1"},
+        )
+
+        self.assertRedirects(
+            response,
+            reverse("conversation_detail", args=(self.conversation.id,))
+            + "#message-1",
+            fetch_redirect_response=False,
+        )
+        message = Message.objects.get()
+        self.assertEqual(message.sender, self.user)
+        self.assertEqual(message.conversation, self.conversation)
+        self.assertEqual(message.body, "Could you review this transaction?")
+
+        self.client.force_login(self.other)
+        response = self.client.get(
+            reverse("conversation_detail", args=(self.conversation.id,))
+        )
+        self.assertContains(response, "Could you review this transaction?")
+        message.refresh_from_db()
+        self.assertIsNotNone(message.read_at)
+
+    def test_message_client_id_is_idempotent(self):
+        url = reverse("conversation_detail", args=(self.conversation.id,))
+        self.client.post(
+            url,
+            {"body": "First delivery", "client_id": "same-client-id"},
+        )
+        self.client.post(
+            url,
+            {"body": "Accidental repeat", "client_id": "same-client-id"},
+        )
+
+        self.assertEqual(Message.objects.count(), 1)
+        self.assertEqual(Message.objects.get().body, "First delivery")
+
+    def test_non_participant_cannot_open_or_send_to_conversation(self):
+        self.client.force_login(self.stranger)
+        url = reverse("conversation_detail", args=(self.conversation.id,))
+
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(
+            self.client.post(
+                url,
+                {"body": "Unauthorized", "client_id": "unauthorized"},
+            ).status_code,
+            404,
+        )
+        self.assertFalse(Message.objects.exists())
+
+    def test_removed_contact_cannot_continue_messaging(self):
+        self.contact.status = Contact.REMOVED
+        self.contact.save(update_fields=("status", "updated_at"))
+
+        response = self.client.get(
+            reverse("conversation_detail", args=(self.conversation.id,))
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertNotContains(
+            self.client.get(reverse("conversation_list")),
+            self.other.username,
+            status_code=200,
+        )
+
+    def test_accepting_contact_creates_conversation(self):
+        pending = Contact.objects.create(
+            requester=self.user,
+            user_a=Contact.user_pair(self.user, self.stranger)[0],
+            user_b=Contact.user_pair(self.user, self.stranger)[1],
+            status=Contact.PENDING,
+        )
+        self.client.force_login(self.stranger)
+
+        self.client.post(
+            reverse("contact_respond", args=(pending.id, "accept"))
+        )
+
+        pending.refresh_from_db()
+        self.assertEqual(pending.status, Contact.ACCEPTED)
+        self.assertTrue(Conversation.objects.filter(contact=pending).exists())
+
+    def test_empty_message_is_rejected_without_persistence(self):
+        response = self.client.post(
+            reverse("conversation_detail", args=(self.conversation.id,)),
+            {"body": "   ", "client_id": "empty-message"},
+        )
+
+        self.assertContains(response, "This field is required")
+        self.assertFalse(Message.objects.exists())
+
+
+class ConversationRealtimeTests(TransactionTestCase):
+    reset_sequences = True
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(
+            "alice-live",
+            password="password",
+        )
+        self.other = get_user_model().objects.create_user(
+            "bob-live",
+            password="password",
+        )
+        user_a, user_b = Contact.user_pair(self.user, self.other)
+        self.contact = Contact.objects.create(
+            requester=self.user,
+            user_a=user_a,
+            user_b=user_b,
+            status=Contact.ACCEPTED,
+        )
+        self.conversation = Conversation.objects.create(contact=self.contact)
+
+    def communicator_for(self, user):
+        communicator = WebsocketCommunicator(
+            ConversationConsumer.as_asgi(),
+            f"/ws/messages/{self.conversation.id}/",
+        )
+        communicator.scope["user"] = user
+        communicator.scope["url_route"] = {
+            "kwargs": {"conversation_id": self.conversation.id}
+        }
+        return communicator
+
+    async def test_authenticated_participant_connects_and_receives_messages(self):
+        communicator = self.communicator_for(self.user)
+        connected, _ = await communicator.connect()
+        self.assertTrue(connected)
+
+        await get_channel_layer().group_send(
+            f"conversation_{self.conversation.id}",
+            {
+                "type": "message.created",
+                "message": {
+                    "id": 42,
+                    "sender_id": self.other.pk,
+                    "body": "Live message",
+                    "created_at": timezone.now().isoformat(),
+                    "read_at": None,
+                },
+            },
+        )
+
+        event = await communicator.receive_json_from(timeout=2)
+        self.assertEqual(event["type"], "message.created")
+        self.assertEqual(event["message"]["body"], "Live message")
+        await communicator.disconnect()
+
+    async def test_non_participant_websocket_is_rejected(self):
+        stranger = await get_user_model().objects.acreate(
+            username="charlie-live",
+            password="password",
+        )
+        communicator = self.communicator_for(stranger)
+
+        connected, close_code = await communicator.connect()
+
+        self.assertFalse(connected)
+        self.assertEqual(close_code, 4403)
+
+    async def test_persisted_send_is_broadcast_to_participants(self):
+        communicator = self.communicator_for(self.other)
+        connected, _ = await communicator.connect()
+        self.assertTrue(connected)
+
+        message, created = await database_sync_to_async(send_message)(
+            conversation=self.conversation,
+            user=self.user,
+            body="Delivered after persistence",
+            client_id="broadcast-client",
+        )
+
+        self.assertTrue(created)
+        event = await communicator.receive_json_from(timeout=2)
+        self.assertEqual(event["type"], "message.created")
+        self.assertEqual(event["message"]["id"], message.id)
+        await communicator.disconnect()
+
+    def test_ajax_send_and_catchup_endpoint_return_json(self):
+        self.client.force_login(self.user)
+        response = self.client.post(
+            reverse("conversation_detail", args=(self.conversation.id,)),
+            {"body": "Persist before broadcast", "client_id": "ajax-client"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        message = Message.objects.get()
+        self.assertEqual(response.json()["message"]["id"], message.id)
+
+        self.client.force_login(self.other)
+        response = self.client.get(
+            reverse("conversation_messages_after", args=(self.conversation.id,)),
+            {"after": 0},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["messages"][0]["body"], message.body)
+        message.refresh_from_db()
+        self.assertIsNotNone(message.read_at)
 
 
 class LedgerServiceTests(TestCase):

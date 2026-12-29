@@ -59,6 +59,7 @@ if not DEBUG:
 # Application definition
 
 INSTALLED_APPS = [
+    'channels',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -101,6 +102,22 @@ TEMPLATES = [
 ]
 
 WSGI_APPLICATION = 'pledger_site.wsgi.application'
+ASGI_APPLICATION = 'pledger_site.asgi.application'
+
+REDIS_URL = os.environ.get('CHANNEL_REDIS_URL')
+if REDIS_URL:
+    CHANNEL_LAYERS = {
+        'default': {
+            'BACKEND': 'channels_redis.core.RedisChannelLayer',
+            'CONFIG': {'hosts': [REDIS_URL]},
+        }
+    }
+else:
+    CHANNEL_LAYERS = {
+        'default': {
+            'BACKEND': 'channels.layers.InMemoryChannelLayer',
+        }
+    }
 
 
 # Database

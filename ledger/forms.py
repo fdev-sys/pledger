@@ -33,6 +33,43 @@ class RegistrationForm(UserCreationForm):
         fields = ("username", "email")
 
 
+class ContactRequestForm(forms.Form):
+    username = forms.CharField(
+        max_length=150,
+        help_text="Enter the exact Pledger username.",
+    )
+
+    def __init__(self, *args, user=None, **kwargs):
+        self.user = user
+        self.recipient = None
+        super().__init__(*args, **kwargs)
+
+    def clean_username(self):
+        username = self.cleaned_data["username"].strip()
+        self.recipient = User.objects.filter(username=username).first()
+        if self.recipient is None:
+            raise forms.ValidationError("No Pledger user was found with that username.")
+        if self.user is not None and self.recipient.pk == self.user.pk:
+            raise forms.ValidationError("You cannot add yourself as a contact.")
+        return username
+
+
+class MessageForm(forms.Form):
+    body = forms.CharField(
+        label="Message",
+        max_length=5000,
+        strip=True,
+        widget=forms.Textarea(
+            attrs={
+                "rows": 2,
+                "placeholder": "Write a message…",
+                "autofocus": True,
+            }
+        ),
+    )
+    client_id = forms.CharField(max_length=64, widget=forms.HiddenInput)
+
+
 class AccountViewGrantForm(forms.Form):
     access_days = forms.ChoiceField(
         choices=(

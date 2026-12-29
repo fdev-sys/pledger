@@ -18,6 +18,8 @@ Open `http://127.0.0.1:8000/`. A normal account can also be created at `/signup/
 ## Features
 
 - Per-user accounts, owners, groups, transactions, transfers, and attachments
+- Username-based contacts with direct persistent messaging and per-message read state
+- Session-authenticated WebSocket delivery with reconnect catch-up for direct messages
 - Set or edit a transaction or new transfer's date and time; leave it blank to use the current time
 - View an account's deposits, withdrawals, and fees side by side and export its T-account as CSV
 - Optionally reset an account at financial year-end with an automatic, recalculated closing entry
@@ -364,6 +366,12 @@ following injected values:
 The `MYSQL_*` equivalents (`MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE`,
 `MYSQL_USER`, `MYSQL_PASSWORD`) are also accepted. If the required values are not
 available, the application falls back to local `db.sqlite3`.
+
+Direct messages use an in-memory Channels layer for local development and
+single-process production. Set `CHANNEL_REDIS_URL` to a Redis connection URL
+when multi-process production is available. Without Redis, keep production to
+one application process; the browser also polls for missed messages every few
+seconds when a WebSocket disconnects or a request reaches a different worker.
 
 Use these deployment commands on a POSIX/Linux host:
 
